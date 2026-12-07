@@ -1,0 +1,70 @@
+# atui — live terminal dashboard for Antithesis runs
+
+Attach to a run ID and watch it fill in: phases and timings, compute hours
+against the budget, the container images under test, and property results
+streaming in. Select a property to see its sample moments, then jump straight
+to the logs up to a moment, search the assertion's evaluations, or `exec` a
+command at that moment.
+
+Everything goes through [`snouty`](https://github.com/antithesishq/snouty)
+(0.11+), so it uses your existing tenant, API key, profiles and cache.
+
+```sh
+uv run atui <run_id>          # or omit run_id for the most recent run
+uv run atui --profile foo <run_id>
+```
+
+## What it shows, and where the data comes from
+
+| Panel | Source |
+| --- | --- |
+| Status, launcher, tier, commit, faults | `snouty runs show` (polled every 15s while live) |
+| Phases: Queued → Build images → Setup → Testing → Finished | creation time; build-log `[METRICS]`/`[STATUS] ready` markers; the `starting → in_progress` transition; `completed_at` |
+| Setup complete | the SUT's `setup_complete` SDK event, via `snouty runs search 'filter(ev => ev.antithesis_setup)'` |
+| Compute hours vs budget | budget = `antithesis.max_compute_hours`. Live value is an **estimate**: billable wall time × this tenant's measured rate (median of `snouty runs usage` over 3 weeks, ≈48 ch/h on standard tier). Replaced by the actual figure from `snouty runs usage <run>` once the run ends. |
+| Container images | build-log `Extracted the following images`, `planned_images`/`pulled_images` (digest, cache hit/miss) and `symbol_catalogs` (instrumented language) |
+| Properties | `snouty runs stream` (opened first) merged with `snouty runs properties` (full refresh every 45s, since counts aren't streamed) |
+
+Before data arrives, each panel says what it's waiting for.
+
+## Keys
+
+Dashboard:
+
+| key | |
+| --- | --- |
+| `a` `p` `f` `e` | filter by status: all / passing / failing / evaluating (pending) |
+| `g` | focus the **Parent** list (Always, Sometimes, Reachability, … or category); enter to filter |
+| `/` | filter by name (esc clears) |
+| enter | open the selected property |
+| `b` / `m` | build logs / instrumented modules |
+| `w` | copy the run's web URL |
+| `r` | refresh now |
+
+Property screen (pick a sample moment first):
+
+| key | |
+| --- | --- |
+| `l` / enter | `snouty runs logs <run> <hash> <vtime>`: the timeline up to that moment |
+| `d` | same, with `--detail` (assertion details, source locations) |
+| `f` / `a` | `snouty runs search` for this assertion's failing / all evaluations |
+| `x` | `snouty runs exec` at the moment (in-progress runs only) |
+| `c` | copy the logs command |
+
+Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
+
+## Caveats
+
+- Compute hours are not reported by the API until a run ends, so the live bar is
+  an estimate (labelled `est.`). Runs can overshoot their budget; the bar turns
+  red and shows the overage.
+- If you attach after a run has left `starting`, the Setup/Testing split can't be
+  observed exactly; Testing then shows `≤` an upper bound measured from the end of
+  the build.
+- The stream needs a run created on release 65.3+; older runs fall back to polling.
+
+## Development
+
+`dev/record.sh <run_id>` saves a finished run's data; `dev/replay.sh <run_id>`
+plays it back through atui on an ~80s timeline with a fake snouty, to exercise
+the live path without launching a run.

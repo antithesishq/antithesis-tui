@@ -1,0 +1,133 @@
+"""Thin async wrappers around the `snouty` CLI.
+
+Everything goes through snouty so the TUI inherits its auth, profiles,
+settings, response cache and stream-reconnect behaviour.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+SNOUTY = os.environ.get("ATUI_SNOUTY", "snouty")
+GLOBAL_ARGS: list[str] = []  # e.g. ["--profile", "foo"], set from the CLI
+
+
+class SnoutyError(RuntimeError):
+    pass
+
+
+def _cmd(args: list[str], json_out: bool) -> list[str]:
+    return [SNOUTY, *GLOBAL_ARGS, *(["--json"] if json_out else []), *args]
+
+
+def command_line(args: list[str]) -> str:
+    """The shell command a user could paste to reproduce a call."""
+    import shlex
+
+    return " ".join(shlex.quote(a) for a in [SNOUTY, *GLOBAL_ARGS, *args])
+
+
+async def run_json(args: list[str], ndjson: bool = False) -> Any:
+    proc = await asyncio.create_subprocess_exec(
+        *_cmd(args, True),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise SnoutyError(err.decode(errors="replace").strip() or f"snouty exited {proc.returncode}")
+    text = out.decode(errors="replace")
+    if ndjson:
+        return [json.loads(l) for l in text.splitlines() if l.strip()]
+    return json.loads(text) if text.strip() else None
+
+
+async def stream_lines(
+    args: list[str],
+    json_out: bool,
+    on_stderr: Callable[[str], Awaitable[None] | None] | None = None,
+) -> AsyncIterator[str]:
+    """Yield stdout lines of a long-running snouty command as they arrive.
+
+    Raises SnoutyError if the command exits non-zero.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        *_cmd(args, json_out),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        limit=16 * 1024 * 1024,
+    )
+    err_tail: list[str] = []
+
+    async def pump_stderr() -> None:
+        assert proc.stderr
+        buf = b""
+        while chunk := await proc.stderr.read(4096):
+            # spinners use \r; treat it as a line break
+            buf += chunk.replace(b"\r", b"\n")
+            *lines, buf = buf.split(b"\n")
+            for raw in lines:
+                line = raw.decode(errors="replace").strip()
+                if not line:
+                    continue
+                err_tail.append(line)
+                del err_tail[:-20]
+                if on_stderr:
+                    r = on_stderr(line)
+                    if asyncio.iscoroutine(r):
+                        await r
+
+    err_task = asyncio.create_task(pump_stderr())
+    try:
+        assert proc.stdout
+        while raw := await proc.stdout.readline():
+            yield raw.decode(errors="replace").rstrip("\n")
+        await proc.wait()
+        await err_task
+        if proc.returncode != 0:
+            raise SnoutyError("\n".join(err_tail[-5:]) or f"snouty exited {proc.returncode}")
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 3)
+            except asyncio.TimeoutError:
+                proc.kill()
+        err_task.cancel()
+
+
+# ---- typed-ish helpers -------------------------------------------------
+
+
+async def show(run_id: str) -> dict:
+    return await run_json(["runs", "show", run_id])
+
+
+async def properties(run_id: str) -> list[dict]:
+    return await run_json(["runs", "properties", run_id], ndjson=True)
+
+
+async def property_detail(run_id: str, prop_id: str) -> dict:
+    return await run_json(["runs", "property", run_id, prop_id])
+
+
+async def usage(run_id: str) -> dict | None:
+    rows = await run_json(["runs", "usage", run_id], ndjson=True)
+    return rows[0] if rows else None
+
+
+async def recent_usage() -> list[dict]:
+    return await run_json(["runs", "usage", "--after", "3 weeks ago"], ndjson=True)
+
+
+async def search(run_id: str, query: str, limit: int = 5) -> list[dict]:
+    return await run_json(["runs", "search", run_id, query, "-n", str(limit)], ndjson=True)
+
+
+async def web_url(run_id: str) -> str | None:
+    data = await run_json(["runs", "show", run_id, "--web"])
+    return (data or {}).get("url")

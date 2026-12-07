@@ -1,0 +1,13 @@
+[project]
+name = "atui"
+version = "0.1.0"
+description = "Live terminal dashboard for Antithesis test runs, built on snouty"
+requires-python = ">=3.11"
+dependencies = ["textual>=1.0"]
+
+[project.scripts]
+atui = "atui.app:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
