@@ -240,7 +240,11 @@ class RunModel:
         past_starting = bool(self.info) and status != "starting"
 
         q = Phase("queued", "Queued", started=created)
-        q.ended = self.first_build_ts or (None if not past_starting else created)
+        # Leaving `starting` isn't the end of the wait: provisioning continues
+        # until the build begins. Only runs with no build at all end it early.
+        q.ended = self.first_build_ts or (created if past_starting and self.build_logs_done else None)
+        if not q.ended and ended:
+            q.ended = ended
 
         b = Phase("build", "Build images", started=self.first_build_ts, ended=self.build_ready_ts)
         if self.build_ready_ts:

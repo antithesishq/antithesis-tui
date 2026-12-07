@@ -55,6 +55,14 @@ Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
 
 ## Caveats
 
+- Run status says little about phases: `starting` is only the queue, and a test
+  run is `in_progress`/`Ready` from before its build until it ends. Testing's
+  start is the first streamed result, or the moment the `setup_complete` search
+  first finds the event, whichever atui saw happen first (accurate to ~10s).
+- The API rewrites `created_at` when a run leaves the queue; atui keeps the
+  earliest value it saw, so attach at launch to get the true queue time.
+- Final compute usage appears a few minutes after a run ends; until then the
+  bar keeps the estimate, marked `final figure pending`.
 - Compute hours are not reported by the API until a run ends, so the live bar is
   an estimate (labelled `est.`). Runs can overshoot their budget; the bar turns
   red and shows the overage.

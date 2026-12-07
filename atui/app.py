@@ -201,7 +201,7 @@ class ImagesPanel(Static):
                 name = f"[dim]{escape(img.registry.split('/')[-1])}/[/]{escape(img.name)}"
             else:
                 name = escape(name)
-            if img.pushed:
+            if img.pushed or m.build_ready_ts:  # cache hits are never pushed
                 name = "[green]✓[/] " + name
             elif img.pinned:
                 name = "[cyan]◐[/] " + name
@@ -526,6 +526,7 @@ class AtuiApp(App):
         self._row_ids: list[str] = []
         self._parents_sig: tuple = ()
         self._props_loaded = asyncio.Event()
+        self._new_props: list[str] = []
 
     # ---- layout ------------------------------------------------------
 
@@ -578,7 +579,17 @@ class AtuiApp(App):
         ts = datetime.now().strftime("%H:%M:%S")
         self.query_one("#feed", RichLog).write(f"[dim]{ts}[/] {line}")
 
+    def flush_new_props(self) -> None:
+        # Properties arrive in bursts at the start of testing: one line per burst.
+        names, self._new_props = self._new_props, []
+        if len(names) == 1:
+            self.feed(f"[cyan]new[/]       {escape(names[0])}")
+        elif names:
+            shown = ", ".join(escape(n) for n in names[:3])
+            self.feed(f"[cyan]new[/]       {len(names)} properties [dim]({shown}{', …' if len(names) > 3 else ''})[/]")
+
     def tick(self) -> None:
+        self.flush_new_props()
         # Elapsed timers and the compute estimate move every second.
         self.query_one(RunPanel).render_model(self.model)
         self.query_one(ComputePanel).render_model(self.model)
@@ -764,7 +775,9 @@ class AtuiApp(App):
                     except json.JSONDecodeError:
                         continue
                     msg = m.apply_stream(ev)
-                    if msg:
+                    if ev.get("event") == "property":
+                        self._new_props.append(ev.get("name") or ev.get("property_id"))
+                    elif msg:
                         self.feed(msg)
                     self.render_parents()
                     self.render_props()
