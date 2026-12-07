@@ -147,8 +147,14 @@ class RunModel:
         # Raw observations; phases are derived from these on every render.
         self.build_ready_ts: datetime | None = None
         self.build_logs_done = False  # build-log stream ended (for runs with no build, e.g. debugging)
-        self.testing_started: datetime | None = None  # observed starting → in_progress
-        self._seen_starting = False
+        # The API's status says little about phases: `starting` is only the
+        # queue, and a test run is `in_progress`/`Ready` from before its build
+        # until it ends. So testing's start is inferred from what we observe:
+        self.created_first: datetime | None = None  # created_at changes when the run leaves the queue
+        self.setup_pending_seen = False  # a search after the build found no setup_complete yet
+        self.setup_seen_ts: datetime | None = None  # when we first found setup_complete
+        self.results_from_empty = False  # first property load was empty: we saw results start
+        self.first_result_ts: datetime | None = None  # first streamed sample/verdict
         self.build_step = ""  # current [METRICS] step during build
         self.setup_event: dict | None = None
         self.setup_missing = False  # run ended with no setup_complete event
@@ -201,16 +207,34 @@ class RunModel:
 
     def apply_show(self, info: dict) -> None:
         self.info = info
-        st = info.get("status")
-        if st == "starting":
-            self._seen_starting = True
-        elif self._seen_starting and not self.testing_started:
-            # Saw the transition ourselves, so this time is accurate to one poll.
-            self.testing_started = now()
+        c = parse_ts(info.get("created_at"))
+        if c and (not self.created_first or c < self.created_first):
+            self.created_first = c
+
+    @property
+    def testing_started(self) -> datetime | None:
+        """When testing began, if we watched it happen (accurate to a poll)."""
+        cands = []
+        if self.setup_pending_seen and self.setup_seen_ts:
+            cands.append(self.setup_seen_ts)
+        if self.results_from_empty and self.first_result_ts and (
+            not self.build_ready_ts or self.first_result_ts > self.build_ready_ts
+        ):
+            cands.append(self.first_result_ts)
+        return min(cands) if cands else None
+
+    @property
+    def joined_late(self) -> bool:
+        """Testing had already started when we attached, so its start is unknown."""
+        if self.testing_started:
+            return False
+        if self.terminal:
+            return True
+        return bool(self.setup_event) and not self.setup_pending_seen
 
     @property
     def phases(self) -> dict[str, Phase]:
-        created = parse_ts(self.info.get("created_at"))
+        created = self.created_first or parse_ts(self.info.get("created_at"))
         ended = parse_ts(self.info.get("completed_at")) if self.terminal else None
         status = self.info.get("status")
         past_starting = bool(self.info) and status != "starting"
@@ -233,9 +257,9 @@ class RunModel:
         if self.testing_started:
             s.ended = self.testing_started
             t.started = self.testing_started
-        elif past_starting:
-            # Attached after the starting → in_progress transition: we can't
-            # tell exactly when setup ended. Show testing time as an upper bound.
+        elif self.joined_late:
+            # Testing was under way before we attached: we can't tell exactly
+            # when setup ended. Show testing time as an upper bound.
             s.done = True
             s.detail = "finished before attach"
             t.started = self.build_ready_ts or created
@@ -368,6 +392,8 @@ class RunModel:
         kind = ev.get("event")
         pid = ev.get("property_id")
         t = now()
+        if kind in ("sample", "verdict") and not self.first_result_ts:
+            self.first_result_ts = t
         if kind == "property":
             p = self.props.setdefault(pid, Prop(id=pid, name=ev.get("name") or pid))
             prefix, sep, _ = p.name.partition(": ")

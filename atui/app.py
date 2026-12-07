@@ -98,7 +98,7 @@ class RunPanel(Static):
         if p.get("vcs.repo_name"):
             t.add_row(
                 "source",
-                f"{p.get('vcs.repo_name')}@{p.get('vcs.repo_branch','?')} "
+                f"{p.get('vcs.repo_name')}{'@' + p['vcs.repo_branch'] if p.get('vcs.repo_branch') else ''} "
                 f"[dim]{(p.get('vcs.version_id') or '')[:8]}[/]",
             )
         if p.get("antithesis.fault_tolerance"):
@@ -134,7 +134,7 @@ class RunPanel(Static):
             if ph.key == "queued":
                 detail = f"created {fmt_time(ph.started)}"
             elif ph.key == "fuzz" and ph.upper_bound:
-                detail = "attached mid-run; measured from end of build"
+                detail = "start not observed; measured from end of build"
             elif ph.key == "setup":
                 if m.setup_event:
                     se = m.setup_event
@@ -177,6 +177,8 @@ class ComputePanel(Static):
             lines.append(label, style=f"bold {colour}")
             if est:
                 lines.append(f"  est. @ {m.rate:.0f} ch/h", style="dim")
+                if m.terminal:
+                    lines.append(" · final figure pending", style="yellow")
             else:
                 lines.append("  actual", style="dim")
             if over and budget:
@@ -380,12 +382,15 @@ class PropertyScreen(Screen):
             else:
                 t.add_row(kind, "", "", json.dumps(s.value, default=str)[:200], key=str(i))
         self._ordered = ordered
-        hint = "[dim]Pick a moment, then: [b]l[/] logs up to it · [b]d[/] detailed logs · [b]x[/] exec a command there"
-        if p.assertion_message:
-            hint += " · [b]f[/]/[b]a[/] search this assertion's failing/all evaluations"
-        if not ordered:
-            hint = "[dim]No sample moments yet. Samples arrive from the stream or the next refresh.[/]"
-        self.query_one("#prop-hint", Static).update(hint + "[/]")
+        if ordered:
+            hint = "Pick a moment, then: [b]l[/b] logs up to it · [b]d[/b] detailed logs · [b]x[/b] exec a command there"
+            if p.assertion_message:
+                hint += " · [b]f[/b]/[b]a[/b] search this assertion's failing/all evaluations"
+        else:
+            hint = "No sample moments yet. They arrive from the stream or the next refresh ([b]r[/b])."
+            if p.assertion_message:
+                hint += " [b]f[/b]/[b]a[/b] search this assertion's evaluations."
+        self.query_one("#prop-hint", Static).update(f"[dim]{hint}[/dim]")
 
     @work(exclusive=True, group="prop-refresh")
     async def action_refresh(self) -> None:
@@ -506,7 +511,6 @@ class AtuiApp(App):
         Binding("e", "status('pending')", "Evaluating"),
         Binding("slash", "search", "Search"),
         Binding("g", "focus_parents", "Parents"),
-        Binding("enter", "open", "Open", show=False),
         Binding("b", "build_logs", "Build logs"),
         Binding("m", "modules", "Modules"),
         Binding("w", "web", "Web URL"),
@@ -566,6 +570,9 @@ class AtuiApp(App):
         self.poll_properties()
         self.find_setup()
         self.calibrate()
+
+    async def on_unmount(self) -> None:
+        await snouty.shutdown()
 
     def feed(self, line: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -691,7 +698,8 @@ class AtuiApp(App):
             await asyncio.sleep(SHOW_POLL)
 
     async def load_usage(self) -> None:
-        for _ in range(10):
+        # Usage can take several minutes to appear after a run ends.
+        for _ in range(60):
             try:
                 u = await snouty.usage(self.model.run_id)
                 if u:
@@ -779,6 +787,7 @@ class AtuiApp(App):
         had = len(self.model.props)
         self.model.apply_properties(rows)
         if not self._props_loaded.is_set():
+            self.model.results_from_empty = not rows
             self._props_loaded.set()
             c = self.model.counts()
             self.feed(f"loaded {len(rows)} properties · [green]{c['passing']} passing[/] [red]{c['failing']} failing[/] [yellow]{c['pending']} evaluating[/]")
@@ -805,12 +814,14 @@ class AtuiApp(App):
         while not m.info:
             await asyncio.sleep(1)
         while not m.setup_event:
-            if m.info and (m.ready or m.terminal):
+            # setup_complete can only exist once the build is done and the SUT deploys.
+            if m.terminal or (m.ready and (m.build_ready_ts or m.build_logs_done)):
                 try:
                     evs = await snouty.search(m.run_id, "filter(ev => ev.antithesis_setup)", limit=5)
                     done = [e for e in evs if (e.get("antithesis_setup") or {}).get("status") == "complete"]
                     if done:
                         m.setup_event = min(done, key=lambda e: (e.get("moment") or {}).get("vtime", 0))
+                        m.setup_seen_ts = now()
                         msg = ((m.setup_event.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
                         self.feed(f"[green]setup complete[/] {escape(msg)}")
                         self.render_all()
@@ -818,11 +829,14 @@ class AtuiApp(App):
                     if m.terminal:
                         m.setup_missing = True
                         return
+                    m.setup_pending_seen = True
                 except snouty.SnoutyError as e:
                     self.feed(f"[dim]setup search: {escape(str(e))[:120]}[/]")
                     if m.terminal:
                         return
-            await asyncio.sleep(SETUP_POLL)
+                await asyncio.sleep(SETUP_POLL / 3)  # setup is in progress: watch closely
+            else:
+                await asyncio.sleep(SETUP_POLL / 6)
 
     @work(group="calibrate")
     async def calibrate(self) -> None:

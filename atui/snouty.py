@@ -14,6 +14,24 @@ from typing import Any
 
 SNOUTY = os.environ.get("ATUI_SNOUTY", "snouty")
 GLOBAL_ARGS: list[str] = []  # e.g. ["--profile", "foo"], set from the CLI
+_LIVE: set[asyncio.subprocess.Process] = set()  # children to reap on shutdown
+
+
+async def shutdown() -> None:
+    """Terminate and reap every snouty child, so none outlives the event loop."""
+    procs = [p for p in _LIVE if p.returncode is None]
+    for p in procs:
+        try:
+            p.terminate()
+        except ProcessLookupError:
+            pass
+    for p in procs:
+        try:
+            await asyncio.wait_for(p.wait(), 3)
+        except asyncio.TimeoutError:
+            p.kill()
+            await p.wait()
+    _LIVE.clear()
 
 
 class SnoutyError(RuntimeError):
@@ -37,7 +55,11 @@ async def run_json(args: list[str], ndjson: bool = False) -> Any:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await proc.communicate()
+    _LIVE.add(proc)
+    try:
+        out, err = await proc.communicate()
+    finally:
+        _LIVE.discard(proc)
     if proc.returncode != 0:
         raise SnoutyError(err.decode(errors="replace").strip() or f"snouty exited {proc.returncode}")
     text = out.decode(errors="replace")
@@ -61,6 +83,7 @@ async def stream_lines(
         stderr=asyncio.subprocess.PIPE,
         limit=16 * 1024 * 1024,
     )
+    _LIVE.add(proc)
     err_tail: list[str] = []
 
     async def pump_stderr() -> None:
@@ -98,6 +121,7 @@ async def stream_lines(
             except asyncio.TimeoutError:
                 proc.kill()
         err_task.cancel()
+        _LIVE.discard(proc)
 
 
 # ---- typed-ish helpers -------------------------------------------------
