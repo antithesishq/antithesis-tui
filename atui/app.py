@@ -259,29 +259,84 @@ class OutputScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(f"[bold]{escape(self.title_text)}[/]\n[dim]$ {escape(snouty.command_line(self.args))}[/]", id="out-head")
+        yield Static("", id="out-wait")
         yield RichLog(id="out", wrap=False, highlight=False, markup=False, max_lines=200_000)
         yield Static("", id="out-status")
         yield Footer()
 
+    SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
     def on_mount(self) -> None:
+        self.started = datetime.now()
+        self.progress = ""  # latest stderr line from snouty (spinner/progress text)
+        self.state = "running"  # running | done | error
+        self.error = ""
+        self._frame = 0
+        self.query_one("#out", RichLog).display = False
+        self.render_wait()
+        self._spinner = self.set_interval(0.1, self.render_wait)
         self.run_cmd()
+
+    def render_wait(self) -> None:
+        """Until output arrives, fill the screen with what's happening instead of a blank log."""
+        self._frame += 1
+        elapsed = fmt_dur(datetime.now() - self.started)
+        spin = self.SPIN[self._frame % len(self.SPIN)]
+        status = self.query_one("#out-status", Static)
+        wait = self.query_one("#out-wait", Static)
+        if self.state == "running":
+            line = Text()
+            line.append(f"{spin} running · {elapsed}", style="yellow")
+            if self.progress:
+                line.append(f" · {self.progress[:160]}", style="dim")
+            status.update(line)
+        if self.lines:
+            return
+        msg = Text(justify="center")
+        if self.state == "running":
+            msg.append(f"{spin}  ", style="bold yellow")
+            msg.append(f"{self.title_text}\n\n", style="bold")
+            msg.append(f"waiting for output · {elapsed}\n", style="yellow")
+            if self.progress:
+                msg.append(f"\n{self.progress[:200]}\n", style="")
+            if self.args[:2] == ["runs", "exec"]:
+                msg.append("\nexec recreates the system at that moment before running the command,\n"
+                           "so the first output can take a while.", style="dim")
+        elif self.state == "error":
+            msg.append("Command failed\n\n", style="bold red")
+            msg.append(self.error[:1000])
+        else:
+            msg.append("Finished with no output", style="bold")
+            msg.append(f"  ({elapsed})", style="dim")
+        wait.update(msg)
+
+    def _first_output(self) -> None:
+        self.query_one("#out-wait", Static).display = False
+        self.query_one("#out", RichLog).display = True
 
     @work(exclusive=True)
     async def run_cmd(self) -> None:
         log = self.query_one("#out", RichLog)
         status = self.query_one("#out-status", Static)
-        status.update("[yellow]running…[/]")
 
         def on_err(line: str) -> None:
-            status.update(f"[yellow]{escape(line[:200])}[/]")
+            self.progress = line
 
         try:
             async for line in snouty.stream_lines(self.args, json_out=False, on_stderr=on_err):
+                if not self.lines:
+                    self._first_output()
                 self.lines.append(line)
                 log.write(Text.from_ansi(line))
-            status.update(f"[green]done[/] · {len(self.lines)} lines")
+            self.state = "done"
+            status.update(f"[green]done[/] · {len(self.lines)} lines · {fmt_dur(datetime.now() - self.started)}")
         except snouty.SnoutyError as e:
-            status.update(f"[red]error:[/] {escape(str(e))}")
+            self.state, self.error = "error", str(e)
+            last = (str(e).strip().splitlines() or [""])[-1]
+            status.update(f"[red]error:[/] {escape(last)[:300]}")
+        finally:
+            self._spinner.stop()
+            self.render_wait()
 
     def action_save(self) -> None:
         import pathlib
@@ -1253,6 +1308,7 @@ class AtuiApp(App):
     #feed { height: 7; border: round $secondary; }
     #out-head { padding: 0 1; height: auto; }
     #out { height: 1fr; }
+    #out-wait { height: 1fr; content-align: center middle; padding: 0 4; }
     #out-status { height: 1; padding: 0 1; }
     #prop-head { padding: 1 1; height: auto; border: round $primary; }
     #samples { height: 1fr; }
