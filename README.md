@@ -80,8 +80,9 @@ Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
 - Compute hours are not reported by the API until a run ends, so the live bar is
   an estimate, marked `~` and `est.`.
 - Runs that use their whole budget end a few compute hours past it (about 3–5 h
-  on standard tier in this tenant's history), because build time is billed on
-  top of `--max-compute-hours`. atui shows the overage plainly, not as an error.
+  on standard tier in this tenant's history). The build accounts for only part
+  of that; the rest is setup and testing running past the budget. atui shows the
+  overage plainly, not as an error, with each phase's share of the compute.
 - atui can only time Setup and Testing separately if it was open when setup
   ended. Otherwise (you opened it later, or the run is finished) Testing is
   measured from the end of the build and says it includes setup time.

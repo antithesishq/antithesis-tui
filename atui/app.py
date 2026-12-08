@@ -187,8 +187,8 @@ class ComputePanel(Static):
             frac = used / cap if cap else 0
             fill = min(width, int(round(min(frac, 1.0) * width)))
             over = frac > 1.0
-            # Going past the budget is normal: build time is billed on top of it,
-            # so a run that uses its whole budget ends a few compute hours over.
+            # Runs that use their whole budget routinely end a few hours past it,
+            # so going over isn't shown as an error.
             colour = "green"
             lines.append("█" * fill, style=colour)
             lines.append("░" * (width - fill), style="grey35")
@@ -207,7 +207,19 @@ class ComputePanel(Static):
                 lines.append("  actual", style="dim")
             if over and budget:
                 lines.append(f"\n+{used-budget:.1f} h past the budget", style="dim")
-                lines.append(" · build time is billed on top of it", style="dim")
+            # Where it went: billing is wall time × cores from the start of the
+            # build, so each phase's share is its duration × the rate.
+            split = []
+            ph = m.phases
+            for key, name in (("build", "build"), ("setup", "setup"), ("fuzz", "testing")):
+                p_ = ph[key]
+                if p_.started and (p_.ended or not p_.done):
+                    hrs = ((p_.ended or now()) - p_.started).total_seconds() / 3600 * m.rate
+                    if key == "fuzz" and p_.upper_bound:
+                        name = "setup + testing"
+                    split.append(f"{name} ~{hrs:.1f} h")
+            if split:
+                lines.append("\n" + " · ".join(split), style="dim")
         self.update(lines)
 
 
