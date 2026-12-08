@@ -32,7 +32,7 @@ Before data arrives, each panel says what it's waiting for.
 
 ## Keys
 
-Runs list (newest first, refreshed every 20s; hours are actual usage once a run ends):
+Runs list (newest first, refreshed every 20s; compute budget shows used / budget hours, used being actual usage once a run ends):
 
 | key | |
 | --- | --- |
