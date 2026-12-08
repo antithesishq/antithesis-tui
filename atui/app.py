@@ -18,7 +18,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Footer, Header, Input, Label, OptionList, RichLog, Static
+from textual.widgets import DataTable, Footer, Header, Input, Label, OptionList, RichLog, Select, Static
 from textual.widgets.option_list import Option
 
 from . import snouty
@@ -178,7 +178,10 @@ class ComputePanel(Static):
         lines = Text()
         lines.append("Compute hours\n", style="bold")
         if used is None:
-            lines.append("waiting for billable usage to start…\n", style="dim italic")
+            if m.terminal:
+                lines.append("no usage reported yet (it appears a few minutes after a run ends)\n", style="dim italic")
+            else:
+                lines.append("waiting for billable usage to start…\n", style="dim italic")
         else:
             cap = budget if budget else max(used, 1.0)
             frac = used / cap if cap else 0
@@ -213,7 +216,10 @@ class ImagesPanel(Static):
         t.add_column("instr")
         t.add_column("digest", style="dim", no_wrap=True)
         if not m.images:
-            t.add_row(Text("waiting for build logs…", style="dim italic"), "", "", "")
+            if m.build_logs_done or m.terminal:
+                t.add_row(Text("no images found in this run's build logs", style="dim italic"), "", "", "")
+            else:
+                t.add_row(Text("waiting for build logs…", style="dim italic"), "", "", "")
         for img in sorted(m.images.values(), key=lambda i: i.name):
             name = img.name
             if img.registry and not img.registry.startswith("docker.io/library"):
@@ -240,13 +246,16 @@ class PropsSummary(Static):
         txt = Text()
         txt.append(" Properties ", style="bold reverse")
         txt.append("  ")
-        for key, label in (("all", "all"), ("passing", "passing"), ("failing", "failing"), ("pending", "evaluating")):
+        # "evaluating" only while the run can still decide; after it ends these never got a verdict
+        pending_label = "no verdict" if m.terminal else "evaluating"
+        for key, label in (("all", "all"), ("passing", "passing"), ("failing", "failing"), ("pending", pending_label)):
             n = len(m.props) if key == "all" else c.get(key, 0)
             hot = status_filter == key
             colour = {"passing": "green", "failing": "red", "pending": "yellow"}.get(key, "white")
-            txt.append(f" {label[0]}", style="bold underline" if hot else "dim")
+            txt.append(f" {'apfe'[['all', 'passing', 'failing', 'pending'].index(key)]}", style="bold underline" if hot else "dim")
             txt.append(f" {label} {n} ", style=f"bold {colour} reverse" if hot else colour)
-        txt.append(f"   parent: {parent or 'all'}", style="cyan")
+        txt.append("   g", style="dim")
+        txt.append(f" parent: {parent or 'all'}", style="cyan")
         if query:
             txt.append(f"   /{query}", style="magenta")
         txt.append(f"   showing {shown}", style="dim")
@@ -269,10 +278,11 @@ class OutputScreen(Screen):
         Binding("c", "copy_cmd", "Copy command"),
     ]
 
-    def __init__(self, title: str, args: list[str]) -> None:
+    def __init__(self, title: str, args: list[str], note: str = "") -> None:
         super().__init__()
         self.title_text = title
         self.args = args
+        self.note = note  # what's happening while there's no output yet, from the caller
         self.lines: list[str] = []
 
     def compose(self) -> ComposeResult:
@@ -318,11 +328,8 @@ class OutputScreen(Screen):
             msg.append(f"waiting for output · {elapsed}\n", style="yellow")
             if self.progress:
                 msg.append(f"\n{self.progress[:200]}\n", style="")
-            if self.args[:2] == ["runs", "exec"]:
-                # atui only execs at moments of the run itself, which are already
-                # warm there: no rewarm (that's only for --source-run-id moments).
-                msg.append("\nRuns on a fresh branch from this moment, which is already warm in this run.\n"
-                           "snouty waits first if the run isn't ready.", style="dim")
+            if self.note:
+                msg.append(f"\n{self.note}", style="dim")
         elif self.state == "error":
             msg.append("Command failed\n\n", style="bold red")
             msg.append(self.error[:1000])
@@ -375,27 +382,40 @@ class OutputScreen(Screen):
         self.notify("command copied (OSC 52)")
 
 
-class ExecPrompt(ModalScreen[tuple[str, str] | None]):
+class ExecPrompt(ModalScreen[tuple[str, str, str] | None]):
+    """Ask for a container and command; for an ended run, also which ready run hosts it."""
+
     BINDINGS = [Binding("escape", "dismiss_none", "Cancel")]
 
-    def __init__(self, sample: Sample) -> None:
+    def __init__(self, sample: Sample, where: str, hosts: list[tuple[str, str]] | None = None) -> None:
         super().__init__()
         self.sample = sample
+        self.where = where  # one line on where and how it runs
+        self.hosts = hosts or []  # (label, run_id), best first
 
     def compose(self) -> ComposeResult:
         with Vertical(id="exec-box"):
-            yield Label(f"Run a command at moment {self.sample.input_hash} @ {self.sample.vtime}")
-            yield Label("[dim]Runs on a fresh branch; doesn't disturb the run.[/]")
+            yield Static(f"Run a command at moment {self.sample.input_hash} @ {self.sample.vtime:.3f}")
+            yield Static(f"[dim]{escape(self.where)}[/]", classes="exec-note")
+            if self.hosts:
+                yield Static("Run it in:")
+                yield Select(self.hosts, value=self.hosts[0][1], allow_blank=False, id="exec-host")
             yield Input(placeholder="container (blank = host)", id="exec-container")
             yield Input(placeholder="command, e.g. ps aux", id="exec-cmd")
+
+    def on_mount(self) -> None:
+        # with a host choice, start there (enter opens it, tab moves on)
+        self.query_one("#exec-host" if self.hosts else "#exec-container").focus()
 
     def on_input_submitted(self, ev: Input.Submitted) -> None:
         if ev.input.id == "exec-container":
             self.query_one("#exec-cmd", Input).focus()
             return
         cmd = self.query_one("#exec-cmd", Input).value.strip()
-        if cmd:
-            self.dismiss((self.query_one("#exec-container", Input).value.strip(), cmd))
+        if not cmd:
+            return
+        host = str(self.query_one("#exec-host", Select).value) if self.hosts else ""
+        self.dismiss((self.query_one("#exec-container", Input).value.strip(), cmd, host))
 
     def action_dismiss_none(self) -> None:
         self.dismiss(None)
@@ -459,11 +479,18 @@ class PropertyScreen(Screen):
                 t.add_row(kind, "", "", json.dumps(s.value, default=str)[:200], key=str(i))
         self._ordered = ordered
         if ordered:
-            hint = "Pick a moment, then: [b]l[/b] logs up to it · [b]d[/b] detailed logs · [b]x[/b] exec a command there"
+            hint = "Pick a moment, then: [b]l[/b] logs up to it · [b]d[/b] detailed logs"
+            if self.model.ready:
+                hint += " · [b]x[/b] exec a command there"
+            elif self.model.terminal:
+                hint += " · [b]x[/b] exec a command there (in another ready run: this one has ended)"
             if p.assertion_message:
                 hint += " · [b]f[/b]/[b]a[/b] search this assertion's failing/all evaluations"
         else:
-            hint = "No sample moments yet. They arrive from the stream or the next refresh ([b]r[/b])."
+            if self.model.terminal:
+                hint = "This property has no sample moments."
+            else:
+                hint = "No sample moments yet. They arrive from the stream or the next refresh ([b]r[/b])."
             if p.assertion_message:
                 hint += " [b]f[/b]/[b]a[/b] search this assertion's evaluations."
         self.query_one("#prop-hint", Static).update(f"[dim]{hint}[/dim]")
@@ -529,24 +556,70 @@ class PropertyScreen(Screen):
         s = self._moment()
         if not s:
             return
-        if not self.model.ready:
+        m = self.model
+        if m.ready:
+            # Moments generated in this run are warm here: no rewarm needed.
+            self._exec_prompt(s, m.run_id, None, warm=True,
+                              where="Runs in this run, on a fresh branch from the moment, which is already warm here.")
+        elif m.terminal:
+            self._exec_elsewhere(s)
+        else:
+            self.notify("This run isn't ready yet; exec works once it is.", severity="warning")
+
+    @work(exclusive=True, group="exec-hosts")
+    async def _exec_elsewhere(self, s: Sample) -> None:
+        """An ended run can't execute commands, but its moments can be pulled into a ready run."""
+        self.notify("This run has ended: looking for a ready run to exec in…", timeout=4)
+        try:
+            hosts = await snouty.ready_runs(exclude=self.model.run_id)
+            warm = await asyncio.gather(*(snouty.warm_in(h["run_id"], s.input_hash) for h in hosts), return_exceptions=True)
+        except snouty.SnoutyError as e:
+            self.notify(f"couldn't list ready runs: {e}", severity="error")
+            return
+        if not hosts:
             self.notify(
-                "exec needs a ready run; for an ended run start a debugging session (`snouty debug`)",
-                severity="warning",
-                timeout=8,
+                "This run has ended and no other run is ready to execute commands. "
+                "Start a debugging session on this moment (`snouty debug`), then try again.",
+                severity="warning", timeout=12,
             )
             return
+        is_warm = {h["run_id"]: w is True for h, w in zip(hosts, warm)}
+        hosts.sort(key=lambda h: not is_warm[h["run_id"]])  # a run that already has the branch saves rewarming
 
-        def go(res: tuple[str, str] | None) -> None:
+        def label(h: dict) -> str:
+            who = (h.get("creator") or {}).get("name") or "?"
+            tag = "moment already warm" if is_warm[h["run_id"]] else "needs rewarm"
+            started = fmt_age(parse_ts(h.get("created_at")))
+            return f"{run_name(h)[:28]} · by {who} · {started} · {h['run_id'][:8]} · {tag}"
+
+        self._exec_prompt(
+            s, None, [(label(h), h["run_id"]) for h in hosts], warm=is_warm,
+            where="This run has ended, so the command runs in another ready run, on a fresh branch "
+                  "that doesn't disturb it. A cold moment is rewarmed there first.",
+        )
+
+    def _exec_prompt(self, s: Sample, host: str | None, hosts, warm, where: str) -> None:
+        def go(res: tuple[str, str, str] | None) -> None:
             if not res:
                 return
-            container, cmd = res
-            args = ["runs", "exec", self.model.run_id, s.input_hash, repr(s.vtime), cmd]
+            container, cmd, picked = res
+            run = host or picked
+            args = ["runs", "exec", run, s.input_hash, repr(s.vtime), cmd]
             if container:
                 args += ["--container", container]
-            self.app.push_screen(OutputScreen(f"exec at {s.input_hash} @ {s.vtime}", args))
+            if run != self.model.run_id:
+                args += ["--source-run-id", self.model.run_id]
+            if run == self.model.run_id:
+                note = "Running on a fresh branch from this moment, which is already warm in this run."
+            elif warm.get(run):
+                note = f"Running in ready run {run}, which already has this moment warm."
+            else:
+                note = (f"Rewarming this moment in ready run {run} before the command runs. "
+                        f"That can take minutes, and longer for a later vtime (this one is {s.vtime:.1f}s).")
+            title = f"exec at {s.input_hash} @ {s.vtime}" + (f" in {run}" if run != self.model.run_id else "")
+            self.app.push_screen(OutputScreen(title, args, note=note))
 
-        self.app.push_screen(ExecPrompt(s), go)
+        self.app.push_screen(ExecPrompt(s, where, hosts), go)
 
 
 # ---------------------------------------------------------------------------
@@ -649,6 +722,7 @@ class RunScreen(Screen):
     def render_all(self) -> None:
         m = self.model
         self.title = f"atui · {m.title}" if m.title else "atui"
+        self.query_one("#feed").border_title = "Events" if m.terminal else "Live events"
         self.query_one(RunPanel).render_model(m)
         self.query_one(ComputePanel).render_model(m)
         self.query_one(ImagesPanel).render_model(m)
@@ -1335,7 +1409,10 @@ class AtuiApp(App):
     #samples { height: 1fr; }
     #prop-hint { height: auto; padding: 0 1; }
     ExecPrompt { align: center middle; }
-    #exec-box { width: 80; height: auto; border: thick $primary; padding: 1 2; background: $surface; }
+    #exec-box { width: 100; max-width: 95%; height: auto; border: thick $primary; padding: 1 2; background: $surface; }
+    #exec-box Static { width: 100%; }
+    #exec-box .exec-note { margin-bottom: 1; }
+    #exec-host { width: 100%; }
     """
     BINDINGS = [Binding("q", "quit", "Quit")]
 

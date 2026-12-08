@@ -158,3 +158,25 @@ async def search(run_id: str, query: str, limit: int = 5) -> list[dict]:
 async def web_url(run_id: str) -> str | None:
     data = await run_json(["runs", "show", run_id, "--web"])
     return (data or {}).get("url")
+
+
+async def ready_runs(exclude: str | None = None) -> list[dict]:
+    """Runs that can execute commands right now (in progress and ready), newest first."""
+    rows = await run_json(["runs", "list", "--status", "in_progress", "-n", "50"], ndjson=True)
+    rows = [r for r in rows if r.get("run_id") != exclude]
+    infos = await asyncio.gather(*(show(r["run_id"]) for r in rows), return_exceptions=True)
+    out = []
+    for r, info in zip(rows, infos):
+        if isinstance(info, BaseException) or not info:
+            continue
+        ss = info.get("sub_status")
+        if info.get("status") == "in_progress" and (ss is None or ss.lower() == "ready"):
+            out.append(info)
+    return out
+
+
+async def warm_in(run_id: str, input_hash: str) -> bool:
+    """Whether a run has already loaded this branch (every moment of it is then warm)."""
+    q = f'filter(ev => ev.moment.input_hash == "{input_hash}")'
+    res = await run_json(["runs", "search", run_id, "--count", q])
+    return bool((res or {}).get("count"))
