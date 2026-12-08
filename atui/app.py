@@ -72,23 +72,19 @@ def short_count(n: int) -> str:
 
 
 class RunPanel(Static):
-    """Run metadata, then the phase timeline. One grid, every column left-aligned:
-    icon | label | value, with phase durations padded so their details line up."""
+    """What the API says about the run: its parameters, then the times and
+    events it reports (run created/ended, build-log timestamps, setup_complete)."""
 
     def render_model(self, m: RunModel) -> None:
-        t = Table.grid(padding=(0, 1))
-        t.add_column(width=1)  # phase icon
-        t.add_column(min_width=13)  # label
-        t.add_column()  # value
-
-        def meta(label: str, value) -> None:
-            t.add_row("", Text(label, style="dim"), value)
-
+        t = Table.grid(padding=(0, 2))
+        t.add_column(style="dim", min_width=8)
+        t.add_column()
         if not m.info:
-            meta("run", m.run_id)
-            meta("", Text("loading run…", style="dim italic"))
+            t.add_row("run", m.run_id)
+            t.add_row("", Text("loading run…", style="dim italic"))
             self.update(t)
             return
+        p = m.params
         status = m.status + (f" · {m.sub_status.lower()}" if m.sub_status else "")
         colour = {
             "completed": "green",
@@ -97,76 +93,77 @@ class RunPanel(Static):
             "cancelled": "magenta",
             "incomplete": "red",
         }.get(m.status, "white")
-        meta("status", Text(f"● {status}", style=f"bold {colour}"))
-        meta("run", m.title or "—")
-        p = m.params
+        t.add_row("status", Text(f"● {status}", style=f"bold {colour}"))
+        t.add_row("run", m.title or "—")
         launcher = m.info.get("launcher", "")
         tier = p.get("antithesis.performance_tier", "")
-        meta("launcher", f"{launcher}  [dim]tier[/] {tier}" if tier else launcher)
+        t.add_row("launcher", f"{launcher}  [dim]tier[/] {tier}" if tier else launcher)
         if p.get("vcs.repo_name"):
-            meta(
+            t.add_row(
                 "source",
                 f"{p.get('vcs.repo_name')}{'@' + p['vcs.repo_branch'] if p.get('vcs.repo_branch') else ''} "
                 f"[dim]{(p.get('vcs.version_id') or '')[:8]}[/]",
             )
         if p.get("antithesis.fault_tolerance"):
-            meta("faults", p["antithesis.fault_tolerance"]
-                 + (f" [dim]excl[/] {p['antithesis.fault_exclusions']}" if p.get("antithesis.fault_exclusions") else ""))
+            t.add_row("faults", p["antithesis.fault_tolerance"]
+                      + (f" [dim]excl[/] {p['antithesis.fault_exclusions']}" if p.get("antithesis.fault_exclusions") else ""))
         creator = (m.info.get("creator") or {}).get("name")
         if creator:
-            meta("creator", creator)
-        t.add_row("", "", "")
+            t.add_row("creator", creator)
+        t.add_row("", "")
 
-        # Phase timeline
-        created = m.phases["queued"].started
-        end = parse_ts(m.info.get("completed_at")) if m.terminal else now()
-        meta("elapsed", Text(fmt_dur(end - created) if created and end else "—", style="bold"))
+        # Times and events, as reported.
+        created = m.created_first or parse_ts(m.info.get("created_at"))
+        ended = parse_ts(m.info.get("completed_at")) if m.terminal else None
+        if created:
+            line = Text(fmt_time(created))
+            if not ended:
+                line.append("  ·  ", style="dim")
+                line.append(fmt_dur(now() - created), style="bold")
+                line.append(" ago", style="dim")
+            t.add_row("created", line)
 
-        def phase(icon: str, style: str, label: str, dur: str, detail: str) -> None:
-            t.add_row(Text(icon, style=style), Text(label, style=style), f"{dur:<8} [dim]{detail}[/]")
+        if m.build_ready_ts and m.first_build_ts:
+            t.add_row("build", f"{fmt_time(m.first_build_ts)} → {fmt_time(m.build_ready_ts)}  [dim]·[/]  "
+                               f"{fmt_dur(m.build_ready_ts - m.first_build_ts)}  [dim]·[/]  {len(m.images)} images")
+        elif m.first_build_ts:
+            step = m.build_step.replace("_", " ")
+            t.add_row("build", Text.assemble((f"started {fmt_time(m.first_build_ts)}", "cyan"),
+                                             (f"  ·  {step}" if step else "", "dim")))
+        elif m.build_logs_done:
+            t.add_row("build", Text("no build logs", style="dim"))
+        else:
+            t.add_row("build", Text("not started", style="dim"))
 
-        for ph in m.phases.values():
-            if ph.key == "done":
-                if ph.ended:
-                    sty = "green" if ph.detail == "completed" else "red"
-                    phase("■", sty, ph.label, ph.detail, f"at {fmt_time(ph.ended)}")
-                else:
-                    phase("○", "dim", ph.label, "", "run still going")
-                continue
-            state = ph.state
-            if state == "waiting":
-                phase("○", "dim", ph.label, "", "not started yet")
-                continue
-            icon, style = ("✓", "green") if state == "done" else ("◐", "cyan")
-            if ph.started and (ph.ended or not ph.done):
-                dur = fmt_dur((ph.ended or now()) - ph.started)
-            else:
-                dur = "—"
-            detail = escape(ph.detail)
-            if ph.key == "queued":
-                detail = f"created {fmt_time(ph.started)}"
-            elif ph.key == "fuzz" and ph.upper_bound:
-                # atui wasn't watching when setup ended (opened later), so this
-                # duration runs from the end of the build and includes setup.
-                detail = "includes setup time (atui didn't see setup end)"
-            elif ph.key == "setup":
-                late = ph.done and not ph.ended
-                if m.setup_event:
-                    se = m.setup_event
-                    vt = (se.get("moment") or {}).get("vtime")
-                    who = (se.get("source") or {}).get("container", "")
-                    vt_s = f"{vt:.1f}s" if isinstance(vt, (int, float)) else "?"
-                    detail = f"setup_complete at vtime {vt_s}" + (f" from {escape(who)}" if who else "")
-                    if not late:
-                        msg = ((se.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
-                        detail += f": {escape(msg)}" if msg else ""
-                elif late:
-                    detail = "finished before atui was opened"
-                elif m.setup_missing:
-                    detail = "[yellow]no setup_complete event found[/]"
-                elif state == "active":
-                    detail = "starting the system, waiting for setup_complete"
-            phase(icon, style, ph.label, dur, detail)
+        if m.setup_event:
+            se = m.setup_event
+            vt = (se.get("moment") or {}).get("vtime")
+            who = (se.get("source") or {}).get("container", "")
+            msg = ((se.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
+            line = Text("✓ setup_complete emitted", style="green")
+            if who:
+                line.append(f" from {who}", style="green")
+            if isinstance(vt, (int, float)):
+                line.append(f" at vtime {vt:.1f}s", style="green")
+            if msg:
+                line.append(f"  ·  {msg}", style="dim")
+            t.add_row("setup", line)
+        elif m.setup_missing:
+            t.add_row("setup", Text("no setup_complete event", style="yellow"))
+        else:
+            timeout = p.get("antithesis.setup_timeout")
+            line = Text("no setup_complete yet", style="dim")
+            if timeout and timeout != "0":
+                line.append(f"  ·  setup timeout {timeout}m", style="dim")
+            t.add_row("setup", line)
+
+        if ended:
+            line = Text(f"{fmt_time(ended)}  ·  {m.status}")
+            if created:
+                line.append("  ·  ", style="dim")
+                line.append(fmt_dur(ended - created), style="bold")
+                line.append(" after creation", style="dim")
+            t.add_row("ended", line)
         self.update(t)
 
 
@@ -717,7 +714,7 @@ class RunScreen(Screen):
         self.query_one(RunPanel).render_model(self.model)
         self.query_one(ComputePanel).render_model(self.model)
         if not self.model.props:
-            self.render_props()  # the waiting message follows the phases
+            self.render_props()  # the waiting message follows build/setup progress
 
     def render_all(self) -> None:
         m = self.model
@@ -945,7 +942,6 @@ class RunScreen(Screen):
         had = len(self.model.props)
         self.model.apply_properties(rows)
         if not self._props_loaded.is_set():
-            self.model.results_from_empty = not rows
             self._props_loaded.set()
             c = self.model.counts()
             if not rows:
@@ -982,7 +978,6 @@ class RunScreen(Screen):
                     done = [e for e in evs if (e.get("antithesis_setup") or {}).get("status") == "complete"]
                     if done:
                         m.setup_event = min(done, key=lambda e: (e.get("moment") or {}).get("vtime", 0))
-                        m.setup_seen_ts = now()
                         msg = ((m.setup_event.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
                         self.feed(f"[green]setup complete[/] {escape(msg)}")
                         self.render_all()
@@ -990,7 +985,6 @@ class RunScreen(Screen):
                     if m.terminal:
                         m.setup_missing = True
                         return
-                    m.setup_pending_seen = True
                 except snouty.SnoutyError as e:
                     self.feed(f"[dim]setup search: {escape(str(e))[:120]}[/]")
                     if m.terminal:

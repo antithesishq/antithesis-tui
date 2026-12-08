@@ -21,7 +21,7 @@ uv run atui --profile foo     # any of the above with a snouty profile
 | Panel | Source |
 | --- | --- |
 | Status, launcher, tier, commit, faults | `snouty runs show` (polled every 15s while live) |
-| Phases: Queued → Build images → Setup → Testing → Finished | creation time; build-log `[METRICS]`/`[STATUS] ready` markers; the first streamed result or the `setup_complete` event; `completed_at` |
+| created / build / setup / ended | `created_at` and `completed_at` from `snouty runs show`; build start and ready times from build-log timestamps (first line, `[STATUS] ready`) and the current `[METRICS]` step; the setup timeout from `antithesis.setup_timeout` |
 | Setup complete | the SUT's `setup_complete` SDK event, via `snouty runs search 'filter(ev => ev.antithesis_setup)'` |
 | Compute hours vs budget | budget = `antithesis.max_compute_hours`. Live value is atui's **estimate**, not the billing rule: wall time since the run's first build-log line × the median compute hours per wall-clock hour of this tenant's runs in `snouty runs usage` over 3 weeks. Replaced by the figure from `snouty runs usage <run>` once it has one. |
 | Container images | build-log `Extracted the following images`, `planned_images`/`pulled_images` (digest, cache hit/miss) and `symbol_catalogs` (instrumented language) |
@@ -75,15 +75,9 @@ Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
 - `snouty runs usage` has no row for a run until it ends (`snouty runs usage
   --help`), so until then the bar shows atui's estimate, marked `~` and `est.`
   (and `final figure pending` once the run has ended).
-- Observed on this tenant (release 67.33), not documented: `starting` is only
-  the queue, a test run is `in_progress`/`Ready` from before its build until it
-  ends, and `created_at` changes when a run leaves the queue. So atui takes
-  testing's start from the first streamed result or the moment its
-  `setup_complete` search first finds the event (accurate to ~10s), and keeps
-  the earliest `created_at` it saw: attach at launch to get the true queue time.
-- atui can only time Setup and Testing separately if it was open when setup
-  ended. Otherwise (you opened it later, or the run is finished) Testing is
-  measured from the end of the build and says it includes setup time.
+- Observed on this tenant (release 67.33), not documented: `created_at`
+  changes when a run leaves the queue. atui keeps the earliest value it saw, so
+  attach at launch to get the true creation time.
 - Streaming needs a run created on release 65.3 or later (`snouty runs stream
   --help`); older runs fall back to polling.
 

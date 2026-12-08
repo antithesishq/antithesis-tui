@@ -126,25 +126,6 @@ class Image:
     pushed: bool = False
 
 
-@dataclass
-class Phase:
-    key: str
-    label: str
-    started: datetime | None = None
-    ended: datetime | None = None
-    detail: str = ""
-    done: bool = False  # finished even though its end time is unknown
-    upper_bound: bool = False  # duration is an upper bound (start not observed)
-
-    @property
-    def state(self) -> str:
-        if self.ended or self.done:
-            return "done"
-        if self.started:
-            return "active"
-        return "waiting"
-
-
 METRIC_RE = re.compile(r"^\[METRICS\] (\{.*\})\s*$")
 STATUS_RE = re.compile(r"^\[STATUS\] (\{.*\})\s*$")
 IMAGE_LINE_RE = re.compile(r'^\s*"([^"]+)",?\s*$')
@@ -157,17 +138,9 @@ class RunModel:
         self.props: dict[str, Prop] = {}
         self.images: dict[str, Image] = {}  # keyed by short name (compose service image name)
         self.config_image: str | None = None
-        # Raw observations; phases are derived from these on every render.
-        self.build_ready_ts: datetime | None = None
+        self.build_ready_ts: datetime | None = None  # timestamp of the build log's [STATUS] ready line
         self.build_logs_done = False  # build-log stream ended (for runs with no build, e.g. debugging)
-        # The API's status says little about phases: `starting` is only the
-        # queue, and a test run is `in_progress`/`Ready` from before its build
-        # until it ends. So testing's start is inferred from what we observe:
-        self.created_first: datetime | None = None  # created_at changes when the run leaves the queue
-        self.setup_pending_seen = False  # a search after the build found no setup_complete yet
-        self.setup_seen_ts: datetime | None = None  # when we first found setup_complete
-        self.results_from_empty = False  # first property load was empty: we saw results start
-        self.first_result_ts: datetime | None = None  # first streamed sample/verdict
+        self.created_first: datetime | None = None  # earliest created_at seen (observed to change when a run leaves the queue)
         self.build_step = ""  # current [METRICS] step during build
         self.setup_event: dict | None = None
         self.setup_missing = False  # run ended with no setup_complete event
@@ -224,88 +197,21 @@ class RunModel:
         if c and (not self.created_first or c < self.created_first):
             self.created_first = c
 
-    @property
-    def testing_started(self) -> datetime | None:
-        """When testing began, if we watched it happen (accurate to a poll)."""
-        cands = []
-        if self.setup_pending_seen and self.setup_seen_ts:
-            cands.append(self.setup_seen_ts)
-        if self.results_from_empty and self.first_result_ts and (
-            not self.build_ready_ts or self.first_result_ts > self.build_ready_ts
-        ):
-            cands.append(self.first_result_ts)
-        return min(cands) if cands else None
-
-    @property
-    def joined_late(self) -> bool:
-        """Testing had already started when we attached, so its start is unknown."""
-        if self.testing_started:
-            return False
-        if self.terminal:
-            return True
-        return bool(self.setup_event) and not self.setup_pending_seen
-
-    @property
-    def phases(self) -> dict[str, Phase]:
-        created = self.created_first or parse_ts(self.info.get("created_at"))
-        ended = parse_ts(self.info.get("completed_at")) if self.terminal else None
-        status = self.info.get("status")
-        past_starting = bool(self.info) and status != "starting"
-
-        q = Phase("queued", "Queued", started=created)
-        # Leaving `starting` isn't the end of the wait: provisioning continues
-        # until the build begins. Only runs with no build at all end it early.
-        q.ended = self.first_build_ts or (created if past_starting and self.build_logs_done else None)
-        if not q.ended and ended:
-            q.ended = ended
-
-        b = Phase("build", "Build images", started=self.first_build_ts, ended=self.build_ready_ts)
-        if self.build_ready_ts:
-            b.detail = f"{len(self.images)} images"
-        elif self.first_build_ts:
-            b.detail = self.build_step.replace("_", " ")
-        elif self.build_logs_done and past_starting:
-            b.done, b.detail = True, "no build logs for this run"
-        if b.started and not b.ended and ended:
-            b.ended = ended
-
-        s = Phase("setup", "Setup", started=self.build_ready_ts)
-        t = Phase("fuzz", "Testing")
-        if self.testing_started:
-            s.ended = self.testing_started
-            t.started = self.testing_started
-        elif self.joined_late:
-            # Testing was under way before we attached: we can't tell exactly
-            # when setup ended. Show testing time as an upper bound.
-            s.done = True
-            s.detail = "finished before attach"
-            t.started = self.build_ready_ts or created
-            t.upper_bound = True
-        if s.started and not s.ended and not s.done and ended:
-            s.ended = ended
-        if t.started and not t.ended and ended:
-            t.ended = ended
-
-        d = Phase("done", "Finished", started=ended, ended=ended, detail=status if ended else "")
-        return {p.key: p for p in (q, b, s, t, d)}
-
     def props_waiting(self) -> tuple[str, str] | None:
-        """Why there are no properties yet: (headline, explanation), or None if there are some."""
+        """What the run has reported so far, while it has no property results."""
         if self.props:
             return None
-        ph = self.phases
         if not self.info:
             return ("Connecting to the run…", "")
         if self.terminal:
-            return ("No properties", f"The run ended ({self.status}) without reporting any property results.")
-        later = "Property results will appear here as the run reports them."
-        if ph["build"].state == "active":
-            return ("Building images", later)
-        if ph["build"].state == "waiting":
-            return ("Queued", "The build hasn't started yet. " + later)
-        if not ph["fuzz"].started and not self.setup_event:
-            return ("Setup in progress", "The system under test is starting up and hasn't reported setup_complete yet. " + later)
-        return ("Testing started", "Waiting for the first property results to arrive…")
+            return ("No property results", f"The run ended ({self.status}) without reporting any.")
+        if not self.first_build_ts:
+            return ("No property results yet", "The build hasn't started.")
+        if not self.build_ready_ts:
+            return ("No property results yet", "The build is in progress.")
+        if not self.setup_event:
+            return ("No property results yet", "The build is done; setup_complete hasn't been reported.")
+        return ("No property results yet", "setup_complete has been reported.")
 
     # ---- compute ------------------------------------------------------
 
@@ -421,8 +327,6 @@ class RunModel:
         kind = ev.get("event")
         pid = ev.get("property_id")
         t = now()
-        if kind in ("sample", "verdict") and not self.first_result_ts:
-            self.first_result_ts = t
         if kind == "property":
             p = self.props.setdefault(pid, Prop(id=pid, name=ev.get("name") or pid))
             prefix, sep, _ = p.name.partition(": ")
