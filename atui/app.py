@@ -138,11 +138,8 @@ class RunPanel(Static):
         if m.setup_event:
             se = m.setup_event
             vt = (se.get("moment") or {}).get("vtime")
-            who = (se.get("source") or {}).get("container", "")
             msg = ((se.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
             line = Text("✓ setup_complete emitted", style="green")
-            if who:
-                line.append(f" from {who}", style="green")
             if isinstance(vt, (int, float)):
                 line.append(f" at vtime {vt:.1f}s", style="green")
             if msg:
