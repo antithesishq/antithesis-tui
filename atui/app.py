@@ -22,7 +22,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, OptionList,
 from textual.widgets.option_list import Option
 
 from . import snouty
-from .model import Prop, RunModel, Sample, now, parse_ts
+from .model import DEFAULT_RATE, Prop, RunModel, Sample, median_rate, now, parse_ts
 
 import os
 
@@ -191,7 +191,7 @@ class ComputePanel(Static):
             lines.append("█" * fill, style=colour)
             lines.append("░" * (width - fill), style="grey35")
             lines.append("\n")
-            label = f"{used:.1f}"
+            label = f"~{used:.1f}" if est else f"{used:.1f}"
             if budget:
                 label += f" / {budget:.1f} h  ({frac*100:.0f}%)"
             else:
@@ -1159,6 +1159,10 @@ class RunListScreen(Screen):
         self.query_text = ""
         self.show_debug = False
         self.hidden_debug = 0
+        # Usage isn't reported until a run ends: estimate like the dashboard does,
+        # build start → now (or end) × the tenant's median rate over 3 weeks.
+        self.rate = DEFAULT_RATE
+        self.build_start: dict[str, datetime] = {}
         self.select = select  # run to put the cursor on after the first load
         self._row_ids: list[str] = []
         self.loaded = False
@@ -1187,6 +1191,7 @@ class RunListScreen(Screen):
         t.add_column("id", key="id")
         t.focus()
         self.render_runs()
+        self.calibrate()
         self.poll_runs()
         self.set_interval(5.0, self.render_runs)  # ages and running durations
 
@@ -1228,7 +1233,38 @@ class RunListScreen(Screen):
     async def poll_runs(self) -> None:
         while True:
             await self.load()
+            await self.load_build_starts()
             await asyncio.sleep(RUNS_POLL)
+
+    @work(group="rate")
+    async def calibrate(self) -> None:
+        try:
+            r = median_rate(await snouty.recent_usage())
+        except snouty.SnoutyError:
+            return
+        if r:
+            self.rate = r[0]
+            self.render_runs()
+
+    async def load_build_starts(self) -> None:
+        """First build-log time for runs that have no usage figure yet (live, or just ended)."""
+        need = [r["run_id"] for r in self.runs
+                if r["run_id"] not in self.hours and r["run_id"] not in self.build_start
+                and r.get("status") in ("in_progress", "completed", "cancelled", "incomplete")
+                and (r.get("status") == "in_progress" or self._recent(r))]
+        if not need:
+            return
+        got = await asyncio.gather(*(snouty.first_build_time(rid) for rid in need[:10]))
+        for rid, ts in zip(need, got):
+            if ts and (t := parse_ts(ts)):
+                self.build_start[rid] = t
+        self.render_runs()
+
+    @staticmethod
+    def _recent(r: dict) -> bool:
+        # usage appears minutes after the end; older runs without it never get one
+        done = parse_ts(r.get("completed_at"))
+        return bool(done and (now() - done).total_seconds() < 3600)
 
     # ---- rendering ---------------------------------------------------
 
@@ -1263,10 +1299,16 @@ class RunListScreen(Screen):
             budget = 0
         used = self.hours.get(r.get("run_id"))
         hrs = Text()
+        start = self.build_start.get(r.get("run_id"))
         if used is not None:
             hrs.append(f"{used:.1f}", style="red" if budget and used > budget else "")
-        elif st in ("in_progress", "starting"):
-            hrs.append("live", style="cyan")
+        elif start:
+            est = max(0.0, ((done or now()) - start).total_seconds() / 3600) * self.rate
+            hrs.append(f"~{est:.1f}", style="red" if budget and est > budget else "cyan")
+        elif st == "starting":
+            hrs.append("queued", style="yellow")
+        elif st == "in_progress":
+            hrs.append("…", style="cyan")  # build hasn't started, or its time is loading
         else:
             hrs.append("—", style="dim")
         if budget:

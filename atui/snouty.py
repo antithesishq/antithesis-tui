@@ -180,3 +180,16 @@ async def warm_in(run_id: str, input_hash: str) -> bool:
     q = f'filter(ev => ev.moment.input_hash == "{input_hash}")'
     res = await run_json(["runs", "search", run_id, "--count", q])
     return bool((res or {}).get("count"))
+
+
+async def first_build_time(run_id: str) -> str | None:
+    """Timestamp of a run's first build-log line (when billable time starts), or None if no logs yet."""
+    try:
+        async for line in stream_lines(["runs", "build-logs", run_id], json_out=True):
+            try:
+                return json.loads(line).get("timestamp")
+            except json.JSONDecodeError:
+                continue
+    except SnoutyError:
+        return None
+    return None

@@ -14,6 +14,19 @@ TERMINAL = {"completed", "cancelled", "incomplete", "unknown"}
 DEFAULT_RATE = 48.0
 
 
+def median_rate(rows: list[dict]) -> tuple[float, int] | None:
+    """Median compute hours per wall-clock hour over finished runs' usage: (rate, samples)."""
+    ratios = []
+    for r in rows:
+        a, b = parse_ts(r.get("start_time")), parse_ts(r.get("end_time"))
+        if a and b and (b - a).total_seconds() > 60:
+            ratios.append(r["hours"] / ((b - a).total_seconds() / 3600))
+    if not ratios:
+        return None
+    ratios.sort()
+    return ratios[len(ratios) // 2], len(ratios)
+
+
 def parse_ts(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -311,15 +324,9 @@ class RunModel:
         return hrs, True
 
     def calibrate(self, rows: list[dict]) -> None:
-        ratios = []
-        for r in rows:
-            a, b = parse_ts(r.get("start_time")), parse_ts(r.get("end_time"))
-            if a and b and (b - a).total_seconds() > 60:
-                ratios.append(r["hours"] / ((b - a).total_seconds() / 3600))
-        if ratios:
-            ratios.sort()
-            self.rate = ratios[len(ratios) // 2]
-            self.rate_samples = len(ratios)
+        r = median_rate(rows)
+        if r:
+            self.rate, self.rate_samples = r
 
     # ---- build logs ---------------------------------------------------
 
