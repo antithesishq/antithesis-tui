@@ -72,13 +72,21 @@ def short_count(n: int) -> str:
 
 
 class RunPanel(Static):
+    """Run metadata, then the phase timeline. One grid, every column left-aligned:
+    icon | label | value, with phase durations padded so their details line up."""
+
     def render_model(self, m: RunModel) -> None:
         t = Table.grid(padding=(0, 1))
-        t.add_column(style="dim", justify="right")
-        t.add_column()
+        t.add_column(width=1)  # phase icon
+        t.add_column(min_width=13)  # label
+        t.add_column()  # value
+
+        def meta(label: str, value) -> None:
+            t.add_row("", Text(label, style="dim"), value)
+
         if not m.info:
-            t.add_row("run", m.run_id)
-            t.add_row("", Text("loading run…", style="dim italic"))
+            meta("run", m.run_id)
+            meta("", Text("loading run…", style="dim italic"))
             self.update(t)
             return
         status = m.status + (f" · {m.sub_status.lower()}" if m.sub_status else "")
@@ -89,65 +97,76 @@ class RunPanel(Static):
             "cancelled": "magenta",
             "incomplete": "red",
         }.get(m.status, "white")
-        t.add_row("status", Text(f"● {status}", style=f"bold {colour}"))
-        t.add_row("run", m.title or "—")
+        meta("status", Text(f"● {status}", style=f"bold {colour}"))
+        meta("run", m.title or "—")
         p = m.params
         launcher = m.info.get("launcher", "")
         tier = p.get("antithesis.performance_tier", "")
-        t.add_row("launcher", f"{launcher}  [dim]tier[/] {tier}" if tier else launcher)
+        meta("launcher", f"{launcher}  [dim]tier[/] {tier}" if tier else launcher)
         if p.get("vcs.repo_name"):
-            t.add_row(
+            meta(
                 "source",
                 f"{p.get('vcs.repo_name')}{'@' + p['vcs.repo_branch'] if p.get('vcs.repo_branch') else ''} "
                 f"[dim]{(p.get('vcs.version_id') or '')[:8]}[/]",
             )
         if p.get("antithesis.fault_tolerance"):
-            t.add_row("faults", p["antithesis.fault_tolerance"]
-                      + (f" [dim]excl[/] {p['antithesis.fault_exclusions']}" if p.get("antithesis.fault_exclusions") else ""))
+            meta("faults", p["antithesis.fault_tolerance"]
+                 + (f" [dim]excl[/] {p['antithesis.fault_exclusions']}" if p.get("antithesis.fault_exclusions") else ""))
         creator = (m.info.get("creator") or {}).get("name")
         if creator:
-            t.add_row("creator", creator)
-        t.add_row("", "")
+            meta("creator", creator)
+        t.add_row("", "", "")
 
         # Phase timeline
         created = m.phases["queued"].started
         end = parse_ts(m.info.get("completed_at")) if m.terminal else now()
-        t.add_row("elapsed", Text(fmt_dur(end - created) if created and end else "—", style="bold"))
+        meta("elapsed", Text(fmt_dur(end - created) if created and end else "—", style="bold"))
+
+        def phase(icon: str, style: str, label: str, dur: str, detail: str) -> None:
+            t.add_row(Text(icon, style=style), Text(label, style=style), f"{dur:<8} [dim]{detail}[/]")
+
         for ph in m.phases.values():
             if ph.key == "done":
                 if ph.ended:
                     sty = "green" if ph.detail == "completed" else "red"
-                    t.add_row(Text(f"■ {ph.label}", style=sty), f"{ph.detail}  [dim]{fmt_time(ph.ended)}[/]")
+                    phase("■", sty, ph.label, ph.detail, f"at {fmt_time(ph.ended)}")
                 else:
-                    t.add_row(Text(f"· {ph.label}", style="dim"), Text("waiting", style="dim"))
+                    phase("○", "dim", ph.label, "", "run still going")
                 continue
             state = ph.state
             if state == "waiting":
-                t.add_row(Text(f"· {ph.label}", style="dim"), Text("waiting for data", style="dim"))
+                phase("○", "dim", ph.label, "", "not started yet")
                 continue
             icon, style = ("✓", "green") if state == "done" else ("◐", "cyan")
             if ph.started and (ph.ended or not ph.done):
-                dur = ("≤ " if ph.upper_bound else "") + fmt_dur((ph.ended or now()) - ph.started)
+                dur = fmt_dur((ph.ended or now()) - ph.started)
             else:
                 dur = "—"
             detail = escape(ph.detail)
             if ph.key == "queued":
                 detail = f"created {fmt_time(ph.started)}"
             elif ph.key == "fuzz" and ph.upper_bound:
-                detail = "start not observed; measured from end of build"
+                # atui wasn't watching when setup ended (opened later), so this
+                # duration runs from the end of the build and includes setup.
+                detail = "includes setup time (atui didn't see setup end)"
             elif ph.key == "setup":
+                late = ph.done and not ph.ended
                 if m.setup_event:
                     se = m.setup_event
-                    msg = ((se.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
                     vt = (se.get("moment") or {}).get("vtime")
                     who = (se.get("source") or {}).get("container", "")
                     vt_s = f"{vt:.1f}s" if isinstance(vt, (int, float)) else "?"
-                    detail = f"setup complete [dim]from {escape(who)} @ vtime {vt_s}[/] {escape(msg)}"
+                    detail = f"setup_complete at vtime {vt_s}" + (f" from {escape(who)}" if who else "")
+                    if not late:
+                        msg = ((se.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
+                        detail += f": {escape(msg)}" if msg else ""
+                elif late:
+                    detail = "finished before atui was opened"
                 elif m.setup_missing:
                     detail = "[yellow]no setup_complete event found[/]"
                 elif state == "active":
-                    detail = "deploying SUT, waiting for setup_complete"
-            t.add_row(Text(f"{icon} {ph.label}", style=style), f"{dur}  [dim]{detail}[/]")
+                    detail = "starting the system, waiting for setup_complete"
+            phase(icon, style, ph.label, dur, detail)
         self.update(t)
 
 

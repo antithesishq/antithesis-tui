@@ -80,9 +80,9 @@ Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
 - Compute hours are not reported by the API until a run ends, so the live bar is
   an estimate (labelled `est.`). Runs can overshoot their budget; the bar turns
   red and shows the overage.
-- If you attach after a run has left `starting`, the Setup/Testing split can't be
-  observed exactly; Testing then shows `≤` an upper bound measured from the end of
-  the build.
+- atui can only time Setup and Testing separately if it was open when setup
+  ended. Otherwise (you opened it later, or the run is finished) Testing is
+  measured from the end of the build and says it includes setup time.
 - The stream needs a run created on release 65.3+; older runs fall back to polling.
 
 ## Development
