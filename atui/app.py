@@ -971,6 +971,12 @@ def fmt_age(t: datetime | None) -> str:
     return f"{int(s // 86400)}d ago"
 
 
+def is_debugging(r: dict) -> bool:
+    """A debugging session (interactive exploration of a moment), not a test run."""
+    p = r.get("parameters") or {}
+    return r.get("launcher") == "debugging" or "antithesis.debugging.session_id" in p
+
+
 def run_name(r: dict) -> str:
     p = r.get("parameters") or {}
     name = p.get("antithesis.test_name") or (r.get("description") or "").strip().splitlines()[:1]
@@ -989,6 +995,7 @@ class RunListScreen(Screen):
         Binding("x", "filter('stopped')", "Stopped"),
         Binding("slash", "search", "Search"),
         Binding("n", "more", "More"),
+        Binding("d", "toggle_debug", "Debugging sessions"),
         Binding("r", "refresh", "Refresh"),
         Binding("escape", "clear_search", "Clear", show=False),
     ]
@@ -1000,6 +1007,8 @@ class RunListScreen(Screen):
         self.limit = 50
         self.filter = "all"
         self.query_text = ""
+        self.show_debug = False
+        self.hidden_debug = 0
         self.select = select  # run to put the cursor on after the first load
         self._row_ids: list[str] = []
         self.loaded = False
@@ -1035,13 +1044,23 @@ class RunListScreen(Screen):
 
     async def load(self) -> None:
         statuses = RUN_FILTERS[self.filter][1]
-        args_list = [["runs", "list", "-n", str(self.limit)]]
-        if statuses:
-            args_list = [a + ["--status", s] for a in args_list for s in statuses]
+        # Debugging sessions are hidden by default, so ask for more than a page
+        # and widen until a page of real runs remains (or the tenant runs out).
+        n = self.limit if self.show_debug else self.limit * 2
         try:
-            batches = await asyncio.gather(*(snouty.run_json(a, ndjson=True) for a in args_list))
-            rows = sorted((r for b in batches for r in b), key=lambda r: r.get("created_at") or "", reverse=True)
-            self.runs = rows[: self.limit]
+            while True:
+                args_list = [["runs", "list", "-n", str(n)]]
+                if statuses:
+                    args_list = [a + ["--status", s] for a in args_list for s in statuses]
+                batches = await asyncio.gather(*(snouty.run_json(a, ndjson=True) for a in args_list))
+                fetched = sorted((r for b in batches for r in b), key=lambda r: r.get("created_at") or "", reverse=True)
+                kept = [r for r in fetched if self.show_debug or not is_debugging(r)]
+                exhausted = all(len(b) < n for b in batches)
+                if len(kept) >= self.limit or exhausted or n >= self.limit * 8:
+                    break
+                n *= 2
+            self.hidden_debug = 0 if self.show_debug else len(fetched) - len(kept)
+            self.runs = kept[: self.limit]
             self.error = ""
         except snouty.SnoutyError as e:
             self.error = str(e)
@@ -1148,6 +1167,10 @@ class RunListScreen(Screen):
                 counts[r.get("status") or "unknown"] = counts.get(r.get("status") or "unknown", 0) + 1
             s.append(f"{len(runs)} of {len(self.runs)} most recent runs")
             s.append(f" · filter: {RUN_FILTERS[self.filter][0]}", style="bold")
+            if self.show_debug:
+                s.append(" · incl. debugging sessions", style="bold")
+            elif self.hidden_debug:
+                s.append(f" · debugging sessions hidden (d)", style="dim")
             if self.query_text:
                 s.append(f' · "{self.query_text}"', style="bold")
             for st, (icon, style, label) in RUN_STATUS.items():
@@ -1160,6 +1183,13 @@ class RunListScreen(Screen):
 
     def action_filter(self, which: str) -> None:
         self.filter = which
+        self.runs, self._row_ids, self.loaded = [], [], False
+        self.render_runs()
+        self.poll_runs()
+
+    def action_toggle_debug(self) -> None:
+        self.show_debug = not self.show_debug
+        self.notify("showing debugging sessions" if self.show_debug else "hiding debugging sessions")
         self.runs, self._row_ids, self.loaded = [], [], False
         self.render_runs()
         self.poll_runs()

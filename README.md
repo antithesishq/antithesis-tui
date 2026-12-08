@@ -39,6 +39,7 @@ Runs list (newest first, refreshed every 20s; compute budget shows used / budget
 | enter | open the run's dashboard |
 | `a` `l` `c` `x` | all / live (queued or running) / completed / cancelled or incomplete |
 | `/` | filter by name, launcher, creator, repo, commit or ID (esc clears) |
+| `d` | show or hide debugging sessions (hidden by default: they aren't test runs) |
 | `n` | load 50 more runs |
 | `r` | refresh now |
 
