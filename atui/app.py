@@ -187,7 +187,9 @@ class ComputePanel(Static):
             frac = used / cap if cap else 0
             fill = min(width, int(round(min(frac, 1.0) * width)))
             over = frac > 1.0
-            colour = "red" if over else ("yellow" if frac > 0.85 else "green")
+            # Going past the budget is normal: build time is billed on top of it,
+            # so a run that uses its whole budget ends a few compute hours over.
+            colour = "green"
             lines.append("█" * fill, style=colour)
             lines.append("░" * (width - fill), style="grey35")
             lines.append("\n")
@@ -204,7 +206,8 @@ class ComputePanel(Static):
             else:
                 lines.append("  actual", style="dim")
             if over and budget:
-                lines.append(f"\n+{used-budget:.1f} h over budget", style="red")
+                lines.append(f"\n+{used-budget:.1f} h past the budget", style="dim")
+                lines.append(" · build time is billed on top of it", style="dim")
         self.update(lines)
 
 
@@ -1301,10 +1304,10 @@ class RunListScreen(Screen):
         hrs = Text()
         start = self.build_start.get(r.get("run_id"))
         if used is not None:
-            hrs.append(f"{used:.1f}", style="red" if budget and used > budget else "")
+            hrs.append(f"{used:.1f}")
         elif start:
             est = max(0.0, ((done or now()) - start).total_seconds() / 3600) * self.rate
-            hrs.append(f"~{est:.1f}", style="red" if budget and est > budget else "cyan")
+            hrs.append(f"~{est:.1f}", style="cyan")
         elif st == "starting":
             hrs.append("queued", style="yellow")
         elif st == "in_progress":
