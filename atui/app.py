@@ -520,6 +520,7 @@ class RunScreen(Screen):
                 yield PropsSummary(id="summary")
                 yield Input(placeholder="filter by name (enter to apply, esc to clear)", id="search")
                 yield DataTable(id="props", cursor_type="row", zebra_stripes=True)
+                yield Static("", id="props-empty")
         yield RichLog(id="feed", markup=True, max_lines=500, wrap=False)
         yield Footer()
 
@@ -566,6 +567,8 @@ class RunScreen(Screen):
         # Elapsed timers and the compute estimate move every second.
         self.query_one(RunPanel).render_model(self.model)
         self.query_one(ComputePanel).render_model(self.model)
+        if not self.model.props:
+            self.render_props()  # the waiting message follows the phases
 
     def render_all(self) -> None:
         m = self.model
@@ -659,6 +662,25 @@ class RunScreen(Screen):
         self.query_one(PropsSummary).render_model(
             self.model, self.status_filter, self.parent_filter, self.query_text, len(props)
         )
+        # An empty table says nothing: explain what it's waiting for, or why it's empty.
+        empty = self.query_one("#props-empty", Static)
+        why = self.model.props_waiting()
+        if why:
+            head, body = why
+            msg = Text()
+            msg.append(head, style="bold yellow")
+            if body:
+                msg.append("\n\n" + body, style="dim")
+        elif not props:
+            msg = Text()
+            msg.append("No properties match the current filters", style="bold")
+            msg.append("\n\npress a for all statuses, g → All for every parent, esc to clear the name filter", style="dim")
+        else:
+            msg = None
+        if msg is not None:
+            empty.update(msg)
+        empty.display = msg is not None
+        t.display = msg is None
 
     # ---- workers -----------------------------------------------------
 
@@ -776,7 +798,10 @@ class RunScreen(Screen):
             self.model.results_from_empty = not rows
             self._props_loaded.set()
             c = self.model.counts()
-            self.feed(f"loaded {len(rows)} properties · [green]{c['passing']} passing[/] [red]{c['failing']} failing[/] [yellow]{c['pending']} evaluating[/]")
+            if not rows:
+                self.feed("[dim]no property results yet: they appear once testing starts[/]")
+            else:
+                self.feed(f"loaded {len(rows)} properties · [green]{c['passing']} passing[/] [red]{c['failing']} failing[/] [yellow]{c['pending']} evaluating[/]")
         elif len(self.model.props) != had:
             self.feed(f"{len(self.model.props) - had} new properties")
         self.render_parents()
@@ -1188,6 +1213,7 @@ class AtuiApp(App):
     #props-box { width: 1fr; }
     #props { height: 1fr; }
     #summary { height: 1; }
+    #props-empty { height: 1fr; content-align: center middle; text-align: center; padding: 0 4; display: none; }
     #search { display: none; height: 3; }
     #search.visible { display: block; }
     #runs-summary { height: 1; padding: 0 1; }

@@ -276,6 +276,24 @@ class RunModel:
         d = Phase("done", "Finished", started=ended, ended=ended, detail=status if ended else "")
         return {p.key: p for p in (q, b, s, t, d)}
 
+    def props_waiting(self) -> tuple[str, str] | None:
+        """Why there are no properties yet: (headline, explanation), or None if there are some."""
+        if self.props:
+            return None
+        ph = self.phases
+        if not self.info:
+            return ("Connecting to the run…", "")
+        if self.terminal:
+            return ("No properties", f"The run ended ({self.status}) without reporting any property results.")
+        later = "Properties appear once testing starts, when the system under test begins reporting assertions."
+        if ph["build"].state == "active":
+            return ("Building images", later)
+        if ph["build"].state == "waiting":
+            return ("Queued", "Waiting for capacity before the images are built. " + later)
+        if not ph["fuzz"].started and not self.setup_event:
+            return ("Setup in progress", "The system under test is starting up and hasn't reported setup_complete yet. " + later)
+        return ("Testing started", "Waiting for the first property results to arrive…")
+
     # ---- compute ------------------------------------------------------
 
     def compute_used(self) -> tuple[float | None, bool]:
