@@ -478,33 +478,9 @@ class PropertyScreen(Screen):
 # ---------------------------------------------------------------------------
 
 
-class AtuiApp(App):
-    TITLE = "atui"
-    CSS = """
-    #top { height: auto; max-height: 50%; }
-    #run-panel { width: 1fr; border: round $primary; padding: 0 1; height: auto; }
-    #right { width: 1fr; height: auto; }
-    #compute { border: round $primary; padding: 0 1; height: auto; }
-    #images-scroll { border: round $primary; padding: 0 1; height: auto; max-height: 14; }
-    #mid { height: 1fr; }
-    #parents { width: 40; border: round $secondary; }
-    #props-box { width: 1fr; }
-    #props { height: 1fr; }
-    #summary { height: 1; }
-    #search { display: none; height: 3; }
-    #search.visible { display: block; }
-    #feed { height: 7; border: round $secondary; }
-    #out-head { padding: 0 1; height: auto; }
-    #out { height: 1fr; }
-    #out-status { height: 1; padding: 0 1; }
-    #prop-head { padding: 1 1; height: auto; border: round $primary; }
-    #samples { height: 1fr; }
-    #prop-hint { height: auto; padding: 0 1; }
-    ExecPrompt { align: center middle; }
-    #exec-box { width: 80; height: auto; border: thick $primary; padding: 1 2; background: $surface; }
-    """
+class RunScreen(Screen):
     BINDINGS = [
-        Binding("q", "quit", "Quit"),
+        Binding("escape", "up", "All runs"),
         Binding("a", "status('all')", "All"),
         Binding("p", "status('passing')", "Passing"),
         Binding("f", "status('failing')", "Failing"),
@@ -571,9 +547,6 @@ class AtuiApp(App):
         self.poll_properties()
         self.find_setup()
         self.calibrate()
-
-    async def on_unmount(self) -> None:
-        await snouty.shutdown()
 
     def feed(self, line: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -860,14 +833,6 @@ class AtuiApp(App):
 
     # ---- actions -----------------------------------------------------
 
-    MAIN_ONLY = {"status", "search", "focus_parents", "open", "build_logs", "modules", "web", "refresh"}
-
-    def check_action(self, action: str, parameters: tuple) -> bool | None:
-        # Dashboard keys don't apply on drill-down screens: hide them there.
-        if action in self.MAIN_ONLY and len(self.screen_stack) > 1:
-            return False
-        return True
-
     def action_status(self, which: str) -> None:
         self.status_filter = which
         self.render_props()
@@ -890,15 +855,22 @@ class AtuiApp(App):
         self.query_text = ev.value.strip()
         self.render_props()
 
-    def on_key(self, event) -> None:
+    def action_up(self) -> None:
         s = self.query_one("#search", Input)
-        if event.key == "escape" and s.has_focus:
+        if s.has_focus or self.query_text:
+            # esc first clears an active name filter
             s.value = ""
             self.query_text = ""
             s.remove_class("visible")
             self.query_one("#props", DataTable).focus()
             self.render_props()
-            event.stop()
+            return
+        below = self.app.screen_stack[-2] if len(self.app.screen_stack) > 1 else None
+        if isinstance(below, RunListScreen):
+            self.app.pop_screen()
+        else:
+            # opened straight to a run: go up to the run list in its place
+            self.app.switch_screen(RunListScreen(select=self.model.run_id))
 
     def action_focus_parents(self) -> None:
         self.query_one("#parents", OptionList).focus()
@@ -913,18 +885,18 @@ class AtuiApp(App):
     def row_selected(self, ev: DataTable.RowSelected) -> None:
         pid = ev.row_key.value
         if pid in self.model.props:
-            self.push_screen(PropertyScreen(self.model, self.model.props[pid]))
+            self.app.push_screen(PropertyScreen(self.model, self.model.props[pid]))
 
     def action_open(self) -> None:
         t = self.query_one("#props", DataTable)
         if self._row_ids and t.cursor_row < len(self._row_ids):
-            self.push_screen(PropertyScreen(self.model, self.model.props[self._row_ids[t.cursor_row]]))
+            self.app.push_screen(PropertyScreen(self.model, self.model.props[self._row_ids[t.cursor_row]]))
 
     def action_build_logs(self) -> None:
-        self.push_screen(OutputScreen("Build logs", ["runs", "build-logs", self.model.run_id]))
+        self.app.push_screen(OutputScreen("Build logs", ["runs", "build-logs", self.model.run_id]))
 
     def action_modules(self) -> None:
-        self.push_screen(OutputScreen("Instrumented modules", ["runs", "modules", self.model.run_id, "--detail"]))
+        self.app.push_screen(OutputScreen("Instrumented modules", ["runs", "modules", self.model.run_id, "--detail"]))
 
     @work(group="web")
     async def action_web(self) -> None:
@@ -934,7 +906,7 @@ class AtuiApp(App):
             self.notify(str(e), severity="error")
             return
         if url:
-            self.copy_to_clipboard(url)
+            self.app.copy_to_clipboard(url)
             self.feed(f"run page: [link={url}]{escape(url)}[/link]  [dim](copied)[/]")
 
     async def action_refresh(self) -> None:
@@ -946,20 +918,319 @@ class AtuiApp(App):
         self.render_all()
 
 
+RUN_STATUS = {
+    "starting": ("◌", "yellow", "queued"),
+    "in_progress": ("●", "bold cyan", "running"),
+    "completed": ("✓", "green", "completed"),
+    "cancelled": ("⊘", "dim", "cancelled"),
+    "incomplete": ("!", "red", "incomplete"),
+    "unknown": ("?", "dim", "unknown"),
+}
+RUN_FILTERS = {  # key -> (label, statuses passed to `runs list --status`; None = all)
+    "all": ("all", None),
+    "live": ("live", ["in_progress", "starting"]),
+    "completed": ("completed", ["completed"]),
+    "stopped": ("cancelled/incomplete", ["cancelled", "incomplete"]),
+}
+RUNS_POLL = 20 * _SCALE
+
+
+def fmt_age(t: datetime | None) -> str:
+    if not t:
+        return "—"
+    s = (now() - t).total_seconds()
+    if s < 3600:
+        return f"{int(s // 60)}m ago"
+    if s < 86400:
+        return f"{int(s // 3600)}h ago"
+    return f"{int(s // 86400)}d ago"
+
+
+def run_name(r: dict) -> str:
+    p = r.get("parameters") or {}
+    name = p.get("antithesis.test_name") or (r.get("description") or "").strip().splitlines()[:1]
+    if isinstance(name, list):
+        name = name[0] if name else ""
+    return name or r.get("launcher_display_name") or r.get("launcher") or "—"
+
+
+class RunListScreen(Screen):
+    """Every run on the tenant, newest first; enter opens the run dashboard."""
+
+    BINDINGS = [
+        Binding("a", "filter('all')", "All"),
+        Binding("l", "filter('live')", "Live"),
+        Binding("c", "filter('completed')", "Completed"),
+        Binding("x", "filter('stopped')", "Stopped"),
+        Binding("slash", "search", "Search"),
+        Binding("n", "more", "More"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("escape", "clear_search", "Clear", show=False),
+    ]
+
+    def __init__(self, select: str | None = None) -> None:
+        super().__init__()
+        self.runs: list[dict] = []
+        self.hours: dict[str, float] = {}
+        self.limit = 50
+        self.filter = "all"
+        self.query_text = ""
+        self.select = select  # run to put the cursor on after the first load
+        self._row_ids: list[str] = []
+        self.loaded = False
+        self.error = ""
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield Static("", id="runs-summary")
+        yield Input(placeholder="filter by name, launcher, creator, repo or ID (enter to apply, esc to clear)", id="runs-search")
+        yield DataTable(id="runs", cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.title = "atui · runs"
+        self.sub_title = "tenant" if not snouty.GLOBAL_ARGS else " ".join(snouty.GLOBAL_ARGS)
+        t = self.query_one("#runs", DataTable)
+        t.add_column("", key="st", width=2)
+        t.add_column("created", key="created", width=12)
+        t.add_column("age", key="age", width=8)
+        t.add_column("took", key="took", width=8)
+        t.add_column("hours", key="hours", width=13)
+        t.add_column("launcher", key="launcher", width=18)
+        t.add_column("by", key="by", width=14)
+        t.add_column("run", key="name", width=36)
+        t.add_column("source", key="source", width=26)
+        t.add_column("id", key="id")
+        t.focus()
+        self.render_runs()
+        self.poll_runs()
+        self.set_interval(5.0, self.render_runs)  # ages and running durations
+
+    # ---- data --------------------------------------------------------
+
+    async def load(self) -> None:
+        statuses = RUN_FILTERS[self.filter][1]
+        args_list = [["runs", "list", "-n", str(self.limit)]]
+        if statuses:
+            args_list = [a + ["--status", s] for a in args_list for s in statuses]
+        try:
+            batches = await asyncio.gather(*(snouty.run_json(a, ndjson=True) for a in args_list))
+            rows = sorted((r for b in batches for r in b), key=lambda r: r.get("created_at") or "", reverse=True)
+            self.runs = rows[: self.limit]
+            self.error = ""
+        except snouty.SnoutyError as e:
+            self.error = str(e)
+        self.loaded = True
+        oldest = min((r.get("created_at") for r in self.runs if r.get("created_at")), default=None)
+        if oldest:
+            try:
+                rows = await snouty.run_json(["runs", "usage", "--after", oldest], ndjson=True)
+                self.hours.update({r["run_id"]: r["hours"] for r in rows if r.get("run_id")})
+            except snouty.SnoutyError:
+                pass  # hours are a nice-to-have
+        self.render_runs()
+
+    @work(exclusive=True, group="runs")
+    async def poll_runs(self) -> None:
+        while True:
+            await self.load()
+            await asyncio.sleep(RUNS_POLL)
+
+    # ---- rendering ---------------------------------------------------
+
+    def visible(self) -> list[dict]:
+        q = self.query_text.lower()
+        if not q:
+            return self.runs
+
+        def hay(r: dict) -> str:
+            p = r.get("parameters") or {}
+            return " ".join(
+                str(x)
+                for x in (
+                    run_name(r), r.get("launcher"), r.get("launcher_display_name"), (r.get("creator") or {}).get("name"),
+                    p.get("vcs.repo_name"), p.get("vcs.repo_owner"), p.get("vcs.version_id"), r.get("run_id"), r.get("description"),
+                )
+                if x
+            ).lower()
+
+        return [r for r in self.runs if q in hay(r)]
+
+    def cells(self, r: dict):
+        st = r.get("status") or "unknown"
+        icon, style, _ = RUN_STATUS.get(st, RUN_STATUS["unknown"])
+        p = r.get("parameters") or {}
+        created = parse_ts(r.get("created_at"))
+        done = parse_ts(r.get("completed_at"))
+        took = fmt_dur((done or now()) - created) if created and (done or st in ("in_progress", "starting")) else "—"
+        try:
+            budget = float(p.get("antithesis.max_compute_hours") or 0)
+        except ValueError:
+            budget = 0
+        used = self.hours.get(r.get("run_id"))
+        hrs = Text()
+        if used is not None:
+            hrs.append(f"{used:.1f}", style="red" if budget and used > budget else "")
+        elif st in ("in_progress", "starting"):
+            hrs.append("live", style="cyan")
+        else:
+            hrs.append("—", style="dim")
+        if budget:
+            hrs.append(f" / {budget:g}", style="dim")
+        repo = p.get("vcs.repo_name")
+        sha = (p.get("vcs.version_id") or "")[:7]
+        source = f"{repo} {sha}".strip() if repo else "—"
+        return (
+            Text(icon, style=style),
+            Text(created.astimezone().strftime("%b %d %H:%M") if created else "—"),
+            Text(fmt_age(created), style="dim"),
+            Text(took, style="cyan" if not done and st == "in_progress" else ""),
+            hrs,
+            Text((r.get("launcher_display_name") or r.get("launcher") or "—")[:18]),
+            Text(((r.get("creator") or {}).get("name") or "—")[:14], style="dim"),
+            Text(run_name(r)[:36], style="bold" if st == "in_progress" else ""),
+            Text(source[:26], style="dim"),
+            Text(r.get("run_id") or "", style="dim"),
+        )
+
+    def render_runs(self) -> None:
+        t = self.query_one("#runs", DataTable)
+        runs = self.visible()
+        ids = [r["run_id"] for r in runs]
+        cur = self._row_ids[t.cursor_row] if self._row_ids and t.cursor_row < len(self._row_ids) else None
+        if ids != self._row_ids:
+            t.clear()
+            for r in runs:
+                t.add_row(*self.cells(r), key=r["run_id"])
+            self._row_ids = ids
+            want = self.select if self.select in ids else cur
+            if want in ids:
+                t.move_cursor(row=ids.index(want))
+                self.select = None
+        else:
+            cols = ["st", "created", "age", "took", "hours", "launcher", "by", "name", "source", "id"]
+            for r in runs:
+                for col, val in zip(cols, self.cells(r)):
+                    t.update_cell(r["run_id"], col, val)
+        s = Text()
+        if not self.loaded:
+            s.append("loading runs…", style="yellow")
+        elif self.error:
+            s.append(f"runs list: {self.error[:150]}", style="red")
+        else:
+            counts: dict[str, int] = {}
+            for r in self.runs:
+                counts[r.get("status") or "unknown"] = counts.get(r.get("status") or "unknown", 0) + 1
+            s.append(f"{len(runs)} of {len(self.runs)} most recent runs")
+            s.append(f" · filter: {RUN_FILTERS[self.filter][0]}", style="bold")
+            if self.query_text:
+                s.append(f' · "{self.query_text}"', style="bold")
+            for st, (icon, style, label) in RUN_STATUS.items():
+                if counts.get(st):
+                    s.append(f"  {icon} {counts[st]} {label}", style=style)
+            s.append("   enter: open · n: load 50 more", style="dim")
+        self.query_one("#runs-summary", Static).update(s)
+
+    # ---- actions -----------------------------------------------------
+
+    def action_filter(self, which: str) -> None:
+        self.filter = which
+        self.runs, self._row_ids, self.loaded = [], [], False
+        self.render_runs()
+        self.poll_runs()
+
+    def action_more(self) -> None:
+        self.limit += 50
+        self.notify(f"loading {self.limit} runs…")
+        self.poll_runs()
+
+    def action_refresh(self) -> None:
+        self.poll_runs()
+
+    def action_search(self) -> None:
+        s = self.query_one("#runs-search", Input)
+        s.add_class("visible")
+        s.focus()
+
+    def action_clear_search(self) -> None:
+        s = self.query_one("#runs-search", Input)
+        s.value = ""
+        self.query_text = ""
+        s.remove_class("visible")
+        self.query_one("#runs", DataTable).focus()
+        self.render_runs()
+
+    @on(Input.Changed, "#runs-search")
+    def search_changed(self, ev: Input.Changed) -> None:
+        self.query_text = ev.value.strip()
+        self.render_runs()
+
+    @on(Input.Submitted, "#runs-search")
+    def search_submitted(self, ev: Input.Submitted) -> None:
+        if not self.query_text:
+            ev.input.remove_class("visible")
+        self.query_one("#runs", DataTable).focus()
+
+    @on(DataTable.RowSelected, "#runs")
+    def row_selected(self, ev: DataTable.RowSelected) -> None:
+        self.app.push_screen(RunScreen(ev.row_key.value))
+
+class AtuiApp(App):
+    TITLE = "atui"
+    CSS = """
+    #top { height: auto; max-height: 50%; }
+    #run-panel { width: 1fr; border: round $primary; padding: 0 1; height: auto; }
+    #right { width: 1fr; height: auto; }
+    #compute { border: round $primary; padding: 0 1; height: auto; }
+    #images-scroll { border: round $primary; padding: 0 1; height: auto; max-height: 14; }
+    #mid { height: 1fr; }
+    #parents { width: 40; border: round $secondary; }
+    #props-box { width: 1fr; }
+    #props { height: 1fr; }
+    #summary { height: 1; }
+    #search { display: none; height: 3; }
+    #search.visible { display: block; }
+    #runs-summary { height: 1; padding: 0 1; }
+    #runs-search { display: none; height: 3; }
+    #runs-search.visible { display: block; }
+    #runs { height: 1fr; }
+    #feed { height: 7; border: round $secondary; }
+    #out-head { padding: 0 1; height: auto; }
+    #out { height: 1fr; }
+    #out-status { height: 1; padding: 0 1; }
+    #prop-head { padding: 1 1; height: auto; border: round $primary; }
+    #samples { height: 1fr; }
+    #prop-hint { height: auto; padding: 0 1; }
+    ExecPrompt { align: center middle; }
+    #exec-box { width: 80; height: auto; border: thick $primary; padding: 1 2; background: $surface; }
+    """
+    BINDINGS = [Binding("q", "quit", "Quit")]
+
+    def __init__(self, run_id: str | None = None) -> None:
+        super().__init__()
+        self.start_run = run_id
+
+    def on_mount(self) -> None:
+        self.push_screen(RunScreen(self.start_run) if self.start_run else RunListScreen())
+
+    async def on_unmount(self) -> None:
+        await snouty.shutdown()
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Live TUI for an Antithesis run (uses snouty).")
-    ap.add_argument("run_id", nargs="?", help="run ID; omit to pick the most recent run")
+    ap = argparse.ArgumentParser(description="Live TUI for Antithesis runs (uses snouty).")
+    ap.add_argument("run_id", nargs="?", help="open this run directly; omit to browse the tenant's runs")
+    ap.add_argument("--latest", action="store_true", help="open the most recent run directly")
     ap.add_argument("--profile", help="snouty settings profile")
     args = ap.parse_args()
     if args.profile:
         snouty.GLOBAL_ARGS += ["--profile", args.profile]
     run_id = args.run_id
-    if not run_id:
+    if not run_id and args.latest:
         rows = asyncio.run(snouty.run_json(["runs", "list", "-n", "1"], ndjson=True))
         if not rows:
             raise SystemExit("no runs found")
-        run_id = rows[0].get("run_id") or rows[0].get("id")
-        print(f"using most recent run {run_id}")
+        run_id = rows[0].get("run_id")
     AtuiApp(run_id).run()
 
 

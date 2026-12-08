@@ -1,6 +1,6 @@
 # atui — live terminal dashboard for Antithesis runs
 
-Attach to a run ID and watch it fill in: phases and timings, compute hours
+Browse the tenant's runs, or attach straight to a run ID, and watch it fill in: phases and timings, compute hours
 against the budget, the container images under test, and property results
 streaming in. Select a property to see its sample moments, then jump straight
 to the logs up to a moment, search the assertion's evaluations, or `exec` a
@@ -10,8 +10,10 @@ Everything goes through [`snouty`](https://github.com/antithesishq/snouty)
 (0.11+), so it uses your existing tenant, API key, profiles and cache.
 
 ```sh
-uv run atui <run_id>          # or omit run_id for the most recent run
-uv run atui --profile foo <run_id>
+uv run atui                   # list of the tenant's runs; enter opens one
+uv run atui <run_id>          # straight to a run (esc goes up to the list)
+uv run atui --latest          # straight to the most recent run
+uv run atui --profile foo     # any of the above with a snouty profile
 ```
 
 ## What it shows, and where the data comes from
@@ -23,13 +25,24 @@ uv run atui --profile foo <run_id>
 | Setup complete | the SUT's `setup_complete` SDK event, via `snouty runs search 'filter(ev => ev.antithesis_setup)'` |
 | Compute hours vs budget | budget = `antithesis.max_compute_hours`. Live value is an **estimate**: billable wall time × this tenant's measured rate (median of `snouty runs usage` over 3 weeks, ≈48 ch/h on standard tier). Replaced by the actual figure from `snouty runs usage <run>` once the run ends. |
 | Container images | build-log `Extracted the following images`, `planned_images`/`pulled_images` (digest, cache hit/miss) and `symbol_catalogs` (instrumented language) |
+| Runs list | `snouty runs list` (with `--status` per filter) and `snouty runs usage --after <oldest listed run>` |
 | Properties | `snouty runs stream` (opened first) merged with `snouty runs properties` (full refresh every 45s, since counts aren't streamed) |
 
 Before data arrives, each panel says what it's waiting for.
 
 ## Keys
 
-Dashboard:
+Runs list (newest first, refreshed every 20s; hours are actual usage once a run ends):
+
+| key | |
+| --- | --- |
+| enter | open the run's dashboard |
+| `a` `l` `c` `x` | all / live (queued or running) / completed / cancelled or incomplete |
+| `/` | filter by name, launcher, creator, repo, commit or ID (esc clears) |
+| `n` | load 50 more runs |
+| `r` | refresh now |
+
+Run dashboard (esc: back to the runs list):
 
 | key | |
 | --- | --- |

@@ -60,6 +60,9 @@ async def run_json(args: list[str], ndjson: bool = False) -> Any:
         out, err = await proc.communicate()
     finally:
         _LIVE.discard(proc)
+        if proc.returncode is None:  # cancelled, e.g. its screen closed
+            proc.kill()
+            await proc.wait()
     if proc.returncode != 0:
         raise SnoutyError(err.decode(errors="replace").strip() or f"snouty exited {proc.returncode}")
     text = out.decode(errors="replace")
