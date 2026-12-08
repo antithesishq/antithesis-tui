@@ -138,15 +138,14 @@ class RunPanel(Static):
         if m.setup_event:
             se = m.setup_event
             vt = (se.get("moment") or {}).get("vtime")
-            msg = ((se.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
             line = Text("✓ setup_complete emitted", style="green")
             if isinstance(vt, (int, float)):
                 line.append(f" at vtime {vt:.1f}s", style="green")
-            if msg:
-                line.append(f"  ·  {msg}", style="dim")
             t.add_row("setup", line)
         elif m.setup_missing:
             t.add_row("setup", Text("no setup_complete event", style="yellow"))
+        elif not m.setup_checked:
+            t.add_row("setup", Text("checking…", style="dim italic"))
         else:
             timeout = p.get("antithesis.setup_timeout")
             line = Text("no setup_complete yet", style="dim")
@@ -964,31 +963,38 @@ class RunScreen(Screen):
 
     @work(group="setup")
     async def find_setup(self) -> None:
+        # Search from the start (until setup completes it finds nothing), so the
+        # panel can tell "not checked yet" apart from "not reported".
         m = self.model
         while not m.info:
-            await asyncio.sleep(1)
-        while not m.setup_event:
-            # setup_complete can only exist once the build is done and the SUT deploys.
-            if m.terminal or (m.ready and (m.build_ready_ts or m.build_logs_done)):
-                try:
-                    evs = await snouty.search(m.run_id, "filter(ev => ev.antithesis_setup)", limit=5)
-                    done = [e for e in evs if (e.get("antithesis_setup") or {}).get("status") == "complete"]
-                    if done:
-                        m.setup_event = min(done, key=lambda e: (e.get("moment") or {}).get("vtime", 0))
-                        msg = ((m.setup_event.get("antithesis_setup") or {}).get("details") or {}).get("message", "")
-                        self.feed(f"[green]setup complete[/] {escape(msg)}")
-                        self.render_all()
-                        return
-                    if m.terminal:
-                        m.setup_missing = True
-                        return
-                except snouty.SnoutyError as e:
-                    self.feed(f"[dim]setup search: {escape(str(e))[:120]}[/]")
-                    if m.terminal:
-                        return
-                await asyncio.sleep(SETUP_POLL / 3)  # setup is in progress: watch closely
+            await asyncio.sleep(0.2)
+        while True:
+            try:
+                evs = await snouty.search(m.run_id, "filter(ev => ev.antithesis_setup)", limit=5)
+            except snouty.SnoutyError as e:
+                self.feed(f"[dim]setup search: {escape(str(e))[:120]}[/]")
+                if m.terminal:
+                    return
             else:
-                await asyncio.sleep(SETUP_POLL / 6)
+                m.setup_checked = True
+                done = [e for e in evs if (e.get("antithesis_setup") or {}).get("status") == "complete"]
+                if done:
+                    m.setup_event = min(done, key=lambda e: (e.get("moment") or {}).get("vtime", 0))
+                    # The details are whatever the workload passed to setup_complete.
+                    details = (m.setup_event.get("antithesis_setup") or {}).get("details")
+                    vt = (m.setup_event.get("moment") or {}).get("vtime")
+                    line = "[green]setup_complete emitted[/]" + (f" at vtime {vt:.1f}s" if isinstance(vt, (int, float)) else "")
+                    if details:
+                        line += f" [dim]· workload details: {escape(json.dumps(details))[:200]}[/]"
+                    self.feed(line)
+                    self.render_all()
+                    return
+                if m.terminal:
+                    m.setup_missing = True
+                    self.render_all()
+                    return
+                self.render_all()
+            await asyncio.sleep(SETUP_POLL / 3)
 
     @work(group="calibrate")
     async def calibrate(self) -> None:

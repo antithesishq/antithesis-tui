@@ -144,6 +144,7 @@ class RunModel:
         self.build_step = ""  # current [METRICS] step during build
         self.setup_event: dict | None = None
         self.setup_missing = False  # run ended with no setup_complete event
+        self.setup_checked = False  # the setup_complete search has returned at least once
         self.first_build_ts: datetime | None = None
         self.usage: dict | None = None
         self.rate = DEFAULT_RATE
@@ -209,6 +210,8 @@ class RunModel:
             return ("No property results yet", "The build hasn't started.")
         if not self.build_ready_ts:
             return ("No property results yet", "The build is in progress.")
+        if not self.setup_checked:
+            return ("No property results yet", "The build is done; checking for setup_complete…")
         if not self.setup_event:
             return ("No property results yet", "The build is done; setup_complete hasn't been reported.")
         return ("No property results yet", "setup_complete has been reported.")
