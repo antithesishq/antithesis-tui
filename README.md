@@ -62,7 +62,7 @@ Property screen (pick a sample moment first):
 | `l` / enter | `snouty runs logs <run> <hash> <vtime>`: the timeline up to that moment |
 | `d` | same, with `--detail` (assertion details, source locations) |
 | `f` / `a` | `snouty runs search` for this assertion's failing / all evaluations |
-| `x` | `snouty runs exec` at the moment (in-progress runs only) |
+| `x` | `snouty runs exec` at the moment: in this run while it is ready (the moment is warm there); once it has ended, in a ready run you pick, with `--source-run-id` (the moment is rewarmed there unless already warm) |
 | `c` | copy the logs command |
 
 Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
