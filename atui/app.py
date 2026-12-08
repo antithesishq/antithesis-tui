@@ -319,8 +319,10 @@ class OutputScreen(Screen):
             if self.progress:
                 msg.append(f"\n{self.progress[:200]}\n", style="")
             if self.args[:2] == ["runs", "exec"]:
-                msg.append("\nexec recreates the system at that moment before running the command,\n"
-                           "so the first output can take a while.", style="dim")
+                # atui only execs at moments of the run itself, which are already
+                # warm there: no rewarm (that's only for --source-run-id moments).
+                msg.append("\nRuns on a fresh branch from this moment, which is already warm in this run.\n"
+                           "snouty waits first if the run isn't ready.", style="dim")
         elif self.state == "error":
             msg.append("Command failed\n\n", style="bold red")
             msg.append(self.error[:1000])
