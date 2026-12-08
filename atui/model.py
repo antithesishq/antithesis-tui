@@ -298,11 +298,11 @@ class RunModel:
             return ("Connecting to the run…", "")
         if self.terminal:
             return ("No properties", f"The run ended ({self.status}) without reporting any property results.")
-        later = "Properties appear once testing starts, when the system under test begins reporting assertions."
+        later = "Property results will appear here as the run reports them."
         if ph["build"].state == "active":
             return ("Building images", later)
         if ph["build"].state == "waiting":
-            return ("Queued", "Waiting for capacity before the images are built. " + later)
+            return ("Queued", "The build hasn't started yet. " + later)
         if not ph["fuzz"].started and not self.setup_event:
             return ("Setup in progress", "The system under test is starting up and hasn't reported setup_complete yet. " + later)
         return ("Testing started", "Waiting for the first property results to arrive…")

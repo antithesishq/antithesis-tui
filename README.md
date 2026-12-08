@@ -21,9 +21,9 @@ uv run atui --profile foo     # any of the above with a snouty profile
 | Panel | Source |
 | --- | --- |
 | Status, launcher, tier, commit, faults | `snouty runs show` (polled every 15s while live) |
-| Phases: Queued → Build images → Setup → Testing → Finished | creation time; build-log `[METRICS]`/`[STATUS] ready` markers; the `starting → in_progress` transition; `completed_at` |
+| Phases: Queued → Build images → Setup → Testing → Finished | creation time; build-log `[METRICS]`/`[STATUS] ready` markers; the first streamed result or the `setup_complete` event; `completed_at` |
 | Setup complete | the SUT's `setup_complete` SDK event, via `snouty runs search 'filter(ev => ev.antithesis_setup)'` |
-| Compute hours vs budget | budget = `antithesis.max_compute_hours`. Live value is an **estimate**: billable wall time × this tenant's measured rate (median of `snouty runs usage` over 3 weeks, ≈48 ch/h on standard tier). Replaced by the actual figure from `snouty runs usage <run>` once the run ends. |
+| Compute hours vs budget | budget = `antithesis.max_compute_hours`. Live value is atui's **estimate**, not the billing rule: wall time since the run's first build-log line × the median compute hours per wall-clock hour of this tenant's runs in `snouty runs usage` over 3 weeks. Replaced by the figure from `snouty runs usage <run>` once it has one. |
 | Container images | build-log `Extracted the following images`, `planned_images`/`pulled_images` (digest, cache hit/miss) and `symbol_catalogs` (instrumented language) |
 | Runs list | `snouty runs list` (with `--status` per filter) and `snouty runs usage --after <oldest listed run>` |
 | Properties | `snouty runs stream` (opened first) merged with `snouty runs properties` (full refresh every 45s, since counts aren't streamed) |
@@ -69,24 +69,23 @@ Any output screen: `s` saves to `./atui-out/`, `c` copies the snouty command.
 
 ## Caveats
 
-- Run status says little about phases: `starting` is only the queue, and a test
-  run is `in_progress`/`Ready` from before its build until it ends. Testing's
-  start is the first streamed result, or the moment the `setup_complete` search
-  first finds the event, whichever atui saw happen first (accurate to ~10s).
-- The API rewrites `created_at` when a run leaves the queue; atui keeps the
-  earliest value it saw, so attach at launch to get the true queue time.
-- Final compute usage appears a few minutes after a run ends; until then the
-  bar keeps the estimate, marked `final figure pending`.
-- Compute hours are not reported by the API until a run ends, so the live bar is
-  an estimate, marked `~` and `est.`.
-- Runs that use their whole budget end a few compute hours past it (about 3–5 h
-  on standard tier in this tenant's history). The build accounts for only part
-  of that; the rest is setup and testing running past the budget. atui shows the
-  overage plainly, not as an error, with each phase's share of the compute.
+- `--max-compute-hours` is a run's budget, setup included (`snouty launch
+  --help`). atui shows reported usage against it; if usage is higher, it shows
+  the difference without comment.
+- `snouty runs usage` has no row for a run until it ends (`snouty runs usage
+  --help`), so until then the bar shows atui's estimate, marked `~` and `est.`
+  (and `final figure pending` once the run has ended).
+- Observed on this tenant (release 67.33), not documented: `starting` is only
+  the queue, a test run is `in_progress`/`Ready` from before its build until it
+  ends, and `created_at` changes when a run leaves the queue. So atui takes
+  testing's start from the first streamed result or the moment its
+  `setup_complete` search first finds the event (accurate to ~10s), and keeps
+  the earliest `created_at` it saw: attach at launch to get the true queue time.
 - atui can only time Setup and Testing separately if it was open when setup
   ended. Otherwise (you opened it later, or the run is finished) Testing is
   measured from the end of the build and says it includes setup time.
-- The stream needs a run created on release 65.3+; older runs fall back to polling.
+- Streaming needs a run created on release 65.3 or later (`snouty runs stream
+  --help`); older runs fall back to polling.
 
 ## Development
 

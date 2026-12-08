@@ -179,16 +179,14 @@ class ComputePanel(Static):
         lines.append("Compute hours\n", style="bold")
         if used is None:
             if m.terminal:
-                lines.append("no usage reported yet (it appears a few minutes after a run ends)\n", style="dim italic")
+                lines.append("no usage reported for this run yet\n", style="dim italic")
             else:
-                lines.append("waiting for billable usage to start…\n", style="dim italic")
+                lines.append("no estimate until the build starts\n", style="dim italic")
         else:
             cap = budget if budget else max(used, 1.0)
             frac = used / cap if cap else 0
             fill = min(width, int(round(min(frac, 1.0) * width)))
             over = frac > 1.0
-            # Runs that use their whole budget routinely end a few hours past it,
-            # so going over isn't shown as an error.
             colour = "green"
             lines.append("█" * fill, style=colour)
             lines.append("░" * (width - fill), style="grey35")
@@ -207,19 +205,6 @@ class ComputePanel(Static):
                 lines.append("  actual", style="dim")
             if over and budget:
                 lines.append(f"\n+{used-budget:.1f} h past the budget", style="dim")
-            # Where it went: billing is wall time × cores from the start of the
-            # build, so each phase's share is its duration × the rate.
-            split = []
-            ph = m.phases
-            for key, name in (("build", "build"), ("setup", "setup"), ("fuzz", "testing")):
-                p_ = ph[key]
-                if p_.started and (p_.ended or not p_.done):
-                    hrs = ((p_.ended or now()) - p_.started).total_seconds() / 3600 * m.rate
-                    if key == "fuzz" and p_.upper_bound:
-                        name = "setup + testing"
-                    split.append(f"{name} ~{hrs:.1f} h")
-            if split:
-                lines.append("\n" + " · ".join(split), style="dim")
         self.update(lines)
 
 
@@ -964,7 +949,7 @@ class RunScreen(Screen):
             self._props_loaded.set()
             c = self.model.counts()
             if not rows:
-                self.feed("[dim]no property results yet: they appear once testing starts[/]")
+                self.feed("[dim]no property results yet[/]")
             else:
                 self.feed(f"loaded {len(rows)} properties · [green]{c['passing']} passing[/] [red]{c['failing']} failing[/] [yellow]{c['pending']} evaluating[/]")
         elif len(self.model.props) != had:
