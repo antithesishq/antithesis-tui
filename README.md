@@ -10,7 +10,7 @@ Pull requests, enhancements, and mad science experiments are welcomed!
 
 **Installation** 
 - Requires Python 3.11 or above and `uv`
-- Requires snouty 0.11 or newer, authenticated with `snouty login`
+- Requires [snouty](https://github.com/antithesishq/snouty) 0.11 or newer, authenticated with `snouty login`
 
 Install as a global tool with `uv`: 
 `uv tool install git+ssh://git@github.com/antithesishq/antithesis-tui.git`
