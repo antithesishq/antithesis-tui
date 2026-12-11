@@ -1,4 +1,4 @@
-**A Terminal UI for Antithesis Runs, DIY'd with our CLI**
+**A Terminal UI for Antithesis Tests, DIY'd with our CLI**
 
 <img width="942" height="720" alt="tui-demo" src="https://github.com/user-attachments/assets/17831e3e-e472-4b8d-bfaf-ea4a2c631d84" />
 
