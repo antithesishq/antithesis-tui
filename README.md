@@ -4,7 +4,7 @@
 
 Humans love the Antithesis GUI. Agents love the Antithesis CLI. And with our CLI, APIs, and your agent, you can make all kinds of custom tooling to use with Antithesis! 
 
-To experiment and inspire with what our APIs make possible today, check out this terminal UI built with agents and our CLI. 
+To experiment and inspire with what our APIs make possible today check out this terminal UI wrapping our CLI, built with some helpful agents. 
 
 Pull requests, enhancements, and mad science experiments are welcomed! 
 
@@ -19,7 +19,7 @@ To upgrade: `uv tool upgrade atui.`
 Or clone this repo and `uv run atui` from within the repo. Install as a global tool with `uv tool install -e .` within the repo. 
 
 **Usage**
-You can use the tui to check out all the runs on your tenant and dive in to property results and logs - just like in our webapp. 
+You can use the tui to check out all the runs on your tenant and dive in to property results and logs - just like in our webapp. You can even run arbitrary commands over ssh within the simulation on live runs, just like `snouty exec`. 
 ```
 atui                # list of runs
 atui <run_id>       # straight to a run
