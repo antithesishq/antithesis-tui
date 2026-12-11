@@ -207,7 +207,7 @@ class RunModel:
         if self.terminal:
             return ("No property results", f"The run ended ({self.status}) without reporting any.")
         if not self.first_build_ts:
-            return ("No property results yet", "The build hasn't started.")
+            return ("No property results yet", "No build logs yet.")
         if not self.build_ready_ts:
             return ("No property results yet", "The build is in progress.")
         if not self.setup_checked:

@@ -133,7 +133,7 @@ class RunPanel(Static):
         elif m.build_logs_done:
             t.add_row("build", Text("no build logs", style="dim"))
         else:
-            t.add_row("build", Text("not started", style="dim"))
+            t.add_row("build", Text("no build logs yet", style="dim"))
 
         if m.setup_event:
             se = m.setup_event
@@ -862,6 +862,7 @@ class RunScreen(Screen):
 
     @work(group="build")
     async def follow_build_logs(self) -> None:
+        reported: set[str] = set()
         while True:
             saw_ready = False
             try:
@@ -881,10 +882,16 @@ class RunScreen(Screen):
                     if (len(m.images), m.build_ready_ts, m.build_step) != before[:3]:
                         self.query_one(ImagesPanel).render_model(m)
             except snouty.SnoutyError as e:
-                if not self.model.info or self.model.status == "starting":
-                    pass  # build hasn't produced logs yet
-                else:
-                    self.feed(f"[yellow]build-logs: {escape(str(e))[:150]}[/]")
+                msg = str(e)
+                # Observed: build-logs answers "not found" for a while after a run
+                # is created (even once its status is in_progress). That just means
+                # there are no build logs yet; the panel already says so.
+                not_found = "did not find the requested resource" in msg
+                if not_found and not self.model.terminal:
+                    pass
+                elif msg not in reported:
+                    reported.add(msg)
+                    self.feed(f"[yellow]build-logs: {escape(msg)[:150]}[/]")
             if saw_ready or self.model.build_ready_ts or self.model.terminal:
                 self.model.build_logs_done = True
                 self.render_all()
